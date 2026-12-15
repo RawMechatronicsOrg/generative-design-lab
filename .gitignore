@@ -1,0 +1,4 @@
+*.FCBak
+__pycache__/
+*_out/
+*.log

@@ -1,0 +1,164 @@
+"""Grow the connector for the open lab document and watch every iteration in the 3D view.
+
+Run it with the lab document open (Macro > Macros... > GenerativeLab.FCMacro > Execute).
+It saves the document, starts optimize.py in the background and replaces the mesh "Result" after each
+CalculiX iteration. A progress bar with the iteration number sits in the status bar.
+Run the macro again while it works to stop early: it then finishes with the current shape.
+Pictures of every iteration go to <document>_out/frames/ for a timelapse.
+"""
+import glob, json, os, subprocess, sys
+import FreeCAD as App
+import FreeCADGui as Gui
+import Mesh
+from PySide import QtCore, QtGui
+try:
+    from PySide import QtWidgets
+except ImportError:
+    from PySide import QtGui as QtWidgets
+
+try:
+    HERE = os.path.dirname(os.path.abspath(__file__))
+except NameError:
+    HERE = App.getUserMacroDir(True)
+
+
+def stamp(path, lines):
+    """Write a few lines into the top left corner of a saved frame."""
+    img = QtGui.QImage(path)
+    p = QtGui.QPainter(img)
+    p.setRenderHint(QtGui.QPainter.Antialiasing)
+    font = QtGui.QFont("Sans Serif")
+    font.setPixelSize(26)
+    p.setFont(font)
+    width = max(p.fontMetrics().horizontalAdvance(line) for line in lines)
+    p.fillRect(18, 16, width + 24, 36 * len(lines) + 12, QtGui.QColor(255, 255, 255, 210))
+    p.setPen(QtGui.QColor(40, 40, 40))
+    for i, line in enumerate(lines):
+        p.drawText(30, 50 + 36 * i, line)
+    p.end()
+    img.save(path)
+
+
+def say(text):
+    App.Console.PrintMessage(text + "\n")
+
+
+def progress_bar():
+    bar = getattr(App, "_gdlab_bar", None)
+    if bar is None:
+        bar = QtWidgets.QProgressBar()
+        bar.setMinimumWidth(420)
+        bar.setRange(0, 100)
+        Gui.getMainWindow().statusBar().addPermanentWidget(bar)
+        App._gdlab_bar = bar
+    bar.show()
+    return bar
+
+
+def freecad_python():
+    home = App.getHomePath()
+    for name in ("python.exe", "python3", "python"):
+        p = os.path.join(home, "bin", name)
+        if os.path.isfile(p):
+            return p
+    raise RuntimeError("FreeCAD's Python not found in " + os.path.join(home, "bin"))
+
+
+def result_object(doc):
+    obj = doc.getObject("Result") or doc.addObject("Mesh::Feature", "Result")
+    obj.ViewObject.ShapeColor = (0.95, 0.55, 0.15)
+    for o in doc.Objects:                       # the result contains the cups: hide the originals
+        if o.Name.startswith("Cup"):
+            o.ViewObject.Visibility = False
+    return obj
+
+
+def progress(data):
+    """0..100: removing material until the target volume, then settling until the shape stops changing."""
+    hist = data["history"]
+    v0, vt, v = data["start_cm3"], data["target_cm3"], hist[-1]["volume_cm3"]
+    removing = min(max((v0 - v) / max(v0 - vt, 1e-9), 0), 1)
+    settled = 0
+    for r in reversed(hist):
+        if r["volume_cm3"] > vt + 0.05:
+            break
+        settled += 1
+    return round(85 * removing + 15 * min(settled / 10, 1)), removing < 1
+
+
+def tick():
+    run = App._gdlab
+    out, doc = run["out"], run["doc"]
+    try:
+        data = json.load(open(os.path.join(out, "progress.json")))
+    except (OSError, ValueError):
+        data = None
+    if data and data["history"] and data["history"][-1]["iteration"] != run["shown"]:
+        last = data["history"][-1]
+        run["shown"] = last["iteration"]
+        run["obj"].Mesh = Mesh.Mesh(os.path.join(out, f"iter_{last['iteration']:03d}.stl"))
+        doc.recompute()
+        pct, removing = progress(data)
+        stage = "removing material" if removing else "settling"
+        move = ", ".join(f"{m * 1000:.0f}" for m in last["tip_move_mm"])
+        run["bar"].setValue(pct)
+        run["bar"].setFormat(f"Iteration {last['iteration']}  ·  {stage}  ·  %p%")
+        Gui.updateGui()
+        os.makedirs(os.path.join(out, "frames"), exist_ok=True)
+        frame = os.path.join(out, "frames", f"iter_{last['iteration']:03d}.png")
+        run["view"].saveImage(frame, 1280, 720, "Current")
+        stamp(frame, [f"Iteration {last['iteration']}  ({stage}, {pct} %)",
+                      f"{last['volume_cm3']:.1f} cm3, target {data['target_cm3']:g} cm3",
+                      f"dowel tips move {move} um"])
+    if run["proc"].poll() is None:
+        return
+    run["timer"].stop()
+    run["log"].close()
+    final = os.path.join(out, "final.stl")
+    if run["proc"].returncode == 0 and os.path.exists(final):
+        run["obj"].Mesh = Mesh.Mesh(final)
+        doc.recompute()
+        vol = run["obj"].Mesh.Volume / 1000
+        run["bar"].setValue(100)
+        run["bar"].setFormat("Done  ·  final.stl  ·  %p%")
+        frame = os.path.join(out, "frames", "final.png")
+        run["view"].saveImage(frame, 1280, 720, "Current")
+        stamp(frame, [f"Done after {run['shown'] + 1} iterations", f"{vol:.1f} cm3, about {vol * 1.24:.0f} g of PLA"])
+        say("Generative lab: done, " + final)
+    else:
+        tail = open(os.path.join(out, "run.log")).read()[-2000:]
+        App.Console.PrintError("Generative lab failed:\n" + tail + "\n")
+        run["bar"].setFormat("Failed, see the Report view")
+    App._gdlab = None
+
+
+def start():
+    doc = App.ActiveDocument
+    if doc is None or not doc.FileName:
+        raise RuntimeError("Open the lab document and save it somewhere first.")
+    doc.save()
+    out = os.path.splitext(doc.FileName)[0] + "_out"
+    os.makedirs(out, exist_ok=True)
+    for f in glob.glob(os.path.join(out, "frames", "*.png")) + glob.glob(os.path.join(out, "progress.json")):
+        os.remove(f)
+    log = open(os.path.join(out, "run.log"), "w")
+    flags = 0x08000000 if sys.platform == "win32" else 0      # no console window
+    proc = subprocess.Popen([freecad_python(), "-u", os.path.join(HERE, "optimize.py"), doc.FileName, "--out", out],
+                            stdout=log, stderr=subprocess.STDOUT, creationflags=flags)
+    view = Gui.getDocument(doc.Name).ActiveView       # this document's view, even if another one is in front
+    bar = progress_bar()
+    bar.setValue(0)
+    bar.setFormat("Generative lab: first CalculiX run  ·  %p%")
+    timer = QtCore.QTimer()
+    App._gdlab = {"doc": doc, "out": out, "proc": proc, "log": log, "timer": timer, "shown": None,
+                  "obj": result_object(doc), "bar": bar, "view": view}
+    timer.timeout.connect(tick)
+    timer.start(400)
+
+
+run = getattr(App, "_gdlab", None)
+if run and run["proc"].poll() is None:
+    open(os.path.join(run["out"], "STOP"), "w").close()
+    run["bar"].setFormat("Stopping after this iteration  ·  %p%")
+else:
+    start()
