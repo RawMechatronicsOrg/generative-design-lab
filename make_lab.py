@@ -22,7 +22,9 @@ SETTINGS = [  # alias, value, unit note
     ("lever", 60.0, "mm, where the force acts, from the cup mouth"),
     ("fillet", 3.0, "mm, rounding where the body meets a cup"),
     ("volume", 18.0, "cm3, whole part after optimisation"),
-    ("voxel", 1.5, "mm, grid of the optimisation (1.0 = finer, ~3x slower)"),
+    ("voxel", 1.5, "mm, grid of the optimisation (1.0 = finer, several times slower)"),
+    ("step", 5.0, "%, material removed per iteration (bigger = fewer iterations, rougher result)"),
+    ("max_iterations", 150, "stop here even if the shape still changes"),
 ]
 
 # direction (azimuth, elevation in degrees), fixed, force N

@@ -3,7 +3,7 @@
 Run it with the lab document open (Macro > Macros... > GenerativeLab.FCMacro > Execute).
 It saves the document, starts optimize.py in the background and replaces the mesh "Result" after each
 CalculiX iteration. A progress bar with the iteration number sits in the status bar.
-Run the macro again while it works to stop early: it then finishes with the current shape.
+The Stop button next to the bar (or running the macro again) finishes early with the current shape.
 Pictures of every iteration go to <document>_out/frames/ for a timelapse.
 """
 import glob, json, os, subprocess, sys
@@ -43,15 +43,31 @@ def say(text):
     App.Console.PrintMessage(text + "\n")
 
 
+def request_stop():
+    """Ask optimize.py to finish after the current iteration (it still writes final.stl)."""
+    run = getattr(App, "_gdlab", None)
+    if run and run["proc"].poll() is None:
+        open(os.path.join(run["out"], "STOP"), "w").close()
+        run["bar"].setFormat("Stopping after this iteration  ·  %p%")
+        App._gdlab_stop.setEnabled(False)
+
+
 def progress_bar():
+    """The progress bar and its Stop button in the status bar, made once per FreeCAD session."""
     bar = getattr(App, "_gdlab_bar", None)
     if bar is None:
         bar = QtWidgets.QProgressBar()
         bar.setMinimumWidth(420)
         bar.setRange(0, 100)
+        stop = QtWidgets.QPushButton("Stop")
+        stop.setToolTip("Finish after this iteration and build final.stl from the current shape")
+        stop.clicked.connect(request_stop)
         Gui.getMainWindow().statusBar().addPermanentWidget(bar)
-        App._gdlab_bar = bar
+        Gui.getMainWindow().statusBar().addPermanentWidget(stop)
+        App._gdlab_bar, App._gdlab_stop = bar, stop
     bar.show()
+    App._gdlab_stop.show()
+    App._gdlab_stop.setEnabled(True)
     return bar
 
 
@@ -114,6 +130,7 @@ def tick():
         return
     run["timer"].stop()
     run["log"].close()
+    App._gdlab_stop.setEnabled(False)
     final = os.path.join(out, "final.stl")
     if run["proc"].returncode == 0 and os.path.exists(final):
         run["obj"].Mesh = Mesh.Mesh(final)
@@ -158,7 +175,6 @@ def start():
 
 run = getattr(App, "_gdlab", None)
 if run and run["proc"].poll() is None:
-    open(os.path.join(run["out"], "STOP"), "w").close()
-    run["bar"].setFormat("Stopping after this iteration  ·  %p%")
+    request_stop()
 else:
     start()

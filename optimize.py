@@ -7,7 +7,7 @@ Method: BESO (bi-directional evolutionary structural optimisation) on voxels.
   2. Each iteration writes the voxels as 8-node bricks (C3D8) and runs CalculiX: one load step per loaded dowel.
      A dowel is a rigid body tied to its cup; its force acts `lever` mm out along it.
   3. CalculiX returns the strain energy of every brick. Bricks that do little work are removed, useful ones come
-     back, a few percent per iteration, until the part has `volume` cm3 and stops changing.
+     back, `step` % of the material per iteration, until the part has `volume` cm3 and stops changing.
 Writes into DIR (default: <file>_out next to the FreeCAD file):
   iter_XXX.stl    the shape after each iteration (for the live view)
   progress.json   numbers of every iteration
@@ -26,10 +26,8 @@ from scipy.spatial import ConvexHull
 
 E_PLA, NU = 3500.0, 0.36     # MPa
 SOFT = 1e-4                  # stiffness of an empty brick relative to PLA
-ER = 0.05                    # share of the material removed per iteration
 RMIN = 2.5                   # sensitivity filter radius, voxels (sets the thinnest member)
 BAND = 3                     # empty bricks kept around the solid in each solve
-MAXIT = 150
 
 
 # ---------------------------------------------------------------- reading the FreeCAD file
@@ -38,10 +36,11 @@ def read_lab(path):
     doc.recompute()
     sheet = doc.getObject("Settings")
     s = {k: float(sheet.get(k)) for k in ("bore", "wall", "bottom", "height", "distance", "lever", "volume", "voxel")}
-    try:
-        s["fillet"] = float(sheet.get("fillet"))
-    except ValueError:                                         # files made before `fillet` existed
-        s["fillet"] = 3.0
+    for k, default in (("fillet", 3.0), ("step", 5.0), ("max_iterations", 150)):
+        try:
+            s[k] = float(sheet.get(k))
+        except ValueError:                                     # files made before this setting existed
+            s[k] = default
     rays = []
     for o in doc.Objects:
         if o.TypeId != "App::Part" or not hasattr(o, "Fixed"):
@@ -335,7 +334,7 @@ def optimise(lab_path, out):
         sys.exit(f"volume {s['volume']} cm3 is less than the cups alone ({nd.sum() * vox:.1f} cm3).")
     x = np.ones(len(eidx), bool)
     hist, prev = [], None
-    for it in range(MAXIT):
+    for it in range(int(s["max_iterations"])):
         t0 = time.time()
         grid = np.zeros(occ.shape, bool)
         grid[tuple(eidx.T)] = x
@@ -354,7 +353,7 @@ def optimise(lab_path, out):
         prev = alpha
         des = ~nd
         now = int(x[des].sum())
-        nxt = max(target, int(now * (1 - ER))) if now > target else target
+        nxt = max(target, int(now * (1 - s["step"] / 100))) if now > target else target
         keep = np.zeros(des.sum(), bool)
         keep[np.argsort(-alpha[des])[:nxt]] = True
         x = nd.copy()
