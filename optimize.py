@@ -301,7 +301,13 @@ def final_stl(grid, cupgrid, origin, h, cups, path, fillet, fine=0.3):
         hole = np.min([c.sdf_path(p) for c in cups], axis=0)
         slab = smooth_min(d[i0:i1], cup, fillet)
         d[i0:i1] = -smooth_min(-slab, hole, 0.8)               # cut the holes, rounding their mouths
-    return surface_stl(0.5 - d, org, sp, path, smooth=False)
+    surface_stl(0.5 - d, org, sp, path, smooth=False)
+    import Mesh
+    m = Mesh.Mesh(path)                                        # drop slivers the iso surface can leave
+    m.removeComponents(100)
+    m.removeNonManifolds()
+    m.write(path)
+    return m.Volume
 
 
 # ---------------------------------------------------------------- BESO
