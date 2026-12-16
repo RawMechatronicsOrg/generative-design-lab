@@ -3,52 +3,84 @@
 Open it in FreeCAD as a macro (Macro > Macros... > make_lab.py > Execute): it writes lab.FCStd next to itself
 and shows it.
 
+The default layout is a tree branch: Ray1 is the trunk, held still and pointing straight down, and three loaded
+dowels spread upwards at different angles, each pulled down with 20 N.
+
 Each ray is an App::Part named RayN with its origin at the meeting point, so rotating it with
-Edit > Transform swings the cup around that point. Its properties (group "Lab"):
-    Fixed  - this dowel is held still
-    Force  - force on this dowel, N, in world axes, applied `lever` mm out along the dowel
-Sizes shared by all cups live in the spreadsheet "Settings".
+Edit > Transform swings the cup around that point. Its property `Fixed` (group "Lab") holds the dowel still.
+A loaded ray holds a red arrow, ForceN, whose tip sits where the force acts, `lever` mm out from the cup mouth.
+The arrow points in the direction of the force: turn it with Edit > Transform, which pivots at the tip.
+Its property `Newtons` (group "Lab") is the size of the force. The arrow is part of its ray, so it turns
+with the ray. Sizes shared by all cups live in the spreadsheet "Settings".
 """
+import math
 import os
 import FreeCAD as App
-import Part  # noqa: F401  (loads the Part workbench types)
+import Part
 
-SETTINGS = [  # alias, value, unit note
-    ("bore", 12.2, "mm, hole for a 12 mm dowel"),
-    ("wall", 3.0, "mm, cup wall"),
-    ("bottom", 3.0, "mm, cup bottom"),
-    ("height", 15.0, "mm, cup height"),
-    ("distance", 25.0, "mm, meeting point to cup bottom"),
-    ("lever", 60.0, "mm, where the force acts, from the cup mouth"),
-    ("fillet", 3.0, "mm, rounding where the body meets a cup"),
-    ("volume", 18.0, "cm3, whole part after optimisation"),
-    ("voxel", 1.5, "mm, grid of the optimisation (1.0 = finer, several times slower)"),
-    ("step", 5.0, "%, material removed per iteration (bigger = fewer iterations, rougher result)"),
-    ("max_iterations", 150, "stop here even if the shape still changes"),
+SETTINGS = [  # alias, value, note shown in column C and in the Help dialog
+    ("bore", 12.2, "mm. Diameter of the hole. 12.2 gives a 12 mm dowel a snug fit."),
+    ("wall", 3.0, "mm. Thickness of the cup wall around the dowel."),
+    ("bottom", 3.0, "mm. Thickness of the cup bottom, at the end of the dowel."),
+    ("height", 15.0, "mm. Length of the cup: how deep the dowel goes in."),
+    ("distance", 25.0, "mm. From the meeting point of all dowels to the bottom of each cup."),
+    ("lever", 60.0, "mm. From the cup mouth to where the force acts (the tip of the red arrow)."),
+    ("fillet", 3.0, "mm. Rounding where the grown body meets a cup."),
+    ("goal", "stiffest", "stiffest = the stiffest part of size `volume`. "
+                         "lightest = the lightest part whose dowel tips move less than `max_move`."),
+    ("volume", 18.0, "cm3. Size of the whole part, cups included. Used when goal is stiffest."),
+    ("max_move", 0.5, "mm. How far a dowel tip may move under its force. Used when goal is lightest."),
+    ("voxel", 1.5, "mm. Size of the cubes the part is built from. 1.0 = finer, several times slower."),
+    ("step", 5.0, "%. Material removed per iteration. Bigger = fewer iterations, rougher result."),
+    ("max_iterations", 150, "Stop here even if the shape still changes."),
 ]
 
-# direction (azimuth, elevation in degrees), fixed, force N
+# direction of the dowel (azimuth, elevation in degrees), fixed, force in N (world axes)
 RAYS = [
-    ((0, -90), True, (0, 0, 0)),
-    ((0, 20), False, (0, 0, -20)),
-    ((125, -10), False, (0, 0, -20)),
-    ((235, 45), False, (0, 0, -20)),
+    ((0, -90), True, None),             # the trunk, held still
+    ((15, 30), False, (0, 0, -20)),     # three branches, pulled down
+    ((140, 55), False, (0, 0, -20)),
+    ((250, 20), False, (0, 0, -20)),
 ]
 
-WOOD, CUP, POST = (0.80, 0.62, 0.40), (0.95, 0.55, 0.15), (0.45, 0.55, 0.65)
+WOOD, CUP, POST, RED = (0.80, 0.62, 0.40), (0.95, 0.55, 0.15), (0.45, 0.55, 0.65), (0.85, 0.08, 0.08)
+ARROW_LENGTH, HEAD_LENGTH = 40.0, 10.0      # mm, only for the picture: the size of the force is `Newtons`
 
 
 def direction(az, el):
-    import math
     a, e = math.radians(az), math.radians(el)
     return App.Vector(math.cos(e) * math.cos(a), math.cos(e) * math.sin(a), math.sin(e))
+
+
+def arrow_shape():
+    """An arrow along +Z with its tip at the origin, so that Edit > Transform turns it around the tip."""
+    head = Part.makeCone(3.5, 0, HEAD_LENGTH, App.Vector(0, 0, -HEAD_LENGTH))
+    shaft = Part.makeCylinder(1.2, ARROW_LENGTH - HEAD_LENGTH, App.Vector(0, 0, -ARROW_LENGTH))
+    return shaft.fuse(head).removeSplitter()
+
+
+def add_arrow(doc, ray, n, force):
+    arrow = doc.addObject("Part::Feature", f"Force{n}")
+    arrow.Shape = arrow_shape()
+    arrow.addProperty("App::PropertyFloat", "Newtons", "Lab",
+                      "Size of the force, N. The arrow shows its direction: turn it with Edit > Transform"
+                      ).Newtons = force.Length
+    world = App.Rotation(App.Vector(0, 0, 1), force)        # the arrow's direction in world axes
+    arrow.Placement = App.Placement(App.Vector(), ray.Placement.Rotation.inverted().multiply(world))
+    arrow.setExpression(".Placement.Base.z", "Settings.distance + Settings.height + Settings.lever")
+    ray.addObject(arrow)
+    if App.GuiUp:
+        arrow.ViewObject.ShapeColor = RED
+    return arrow
 
 
 def add_ray(doc, n, d, fixed, force):
     ray = doc.addObject("App::Part", f"Ray{n}")
     ray.addProperty("App::PropertyBool", "Fixed", "Lab", "This dowel is held still").Fixed = fixed
-    ray.addProperty("App::PropertyVector", "Force", "Lab", "Force on the dowel, N, world axes").Force = App.Vector(*force)
     ray.Placement = App.Placement(App.Vector(), App.Rotation(App.Vector(0, 0, 1), d))
+    ray.Origin.Label = f"Origin{n}"             # the same names in every language of FreeCAD
+    for feature in ray.Origin.OriginFeatures:
+        feature.Label = f"{feature.Role}{n}" if feature.Role != "Origin" else f"Centre{n}"
 
     outer = doc.addObject("Part::Cylinder", f"Outer{n}")
     outer.setExpression("Radius", "Settings.bore / 2 + Settings.wall")
@@ -66,6 +98,8 @@ def add_ray(doc, n, d, fixed, force):
     dowel.setExpression(".Placement.Base.z", "Settings.distance + Settings.bottom")
     for o in (outer, bore, cup, dowel):
         ray.addObject(o)
+    if not fixed:
+        add_arrow(doc, ray, n, App.Vector(*force))
     if App.GuiUp:
         outer.ViewObject.Visibility = bore.ViewObject.Visibility = False
         cup.ViewObject.ShapeColor = POST if fixed else CUP
@@ -77,6 +111,7 @@ def add_ray(doc, n, d, fixed, force):
 def build(path):
     doc = App.newDocument("GenerativeLab")
     s = doc.addObject("Spreadsheet::Sheet", "Settings")
+    s.setColumnWidth("C", 640)
     for i, (alias, value, note) in enumerate(SETTINGS, start=1):
         s.set(f"A{i}", alias)
         s.set(f"B{i}", str(value))
@@ -88,8 +123,10 @@ def build(path):
     doc.recompute()
     if App.GuiUp:
         import FreeCADGui as Gui
-        Gui.ActiveDocument.ActiveView.viewIsometric()
-        Gui.SendMsgToActiveView("ViewFit")
+        view = Gui.ActiveDocument.ActiveView
+        view.setAnimationEnabled(False)          # else the file is saved before the camera has turned
+        view.viewIsometric()
+        view.fitAll()
     doc.saveAs(path)
     print("wrote", path)
 
