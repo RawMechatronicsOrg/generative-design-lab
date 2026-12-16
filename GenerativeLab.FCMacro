@@ -2,11 +2,14 @@
 
 Run it with the lab document open (Macro > Macros... > GenerativeLab.FCMacro > Execute).
 It saves the document, starts optimize.py in the background and replaces the mesh "Result" after each
-CalculiX iteration. A progress bar with the iteration number sits in the status bar.
-The Stop button next to the bar (or running the macro again) finishes early with the current shape.
+CalculiX iteration. The status bar gets a progress bar and three buttons, which stay after the run:
+    Stop   finish after this iteration and build final.stl from the current shape (running the macro again
+           while it runs does the same)
+    Reset  remove the Result and show the cups again, back to the start geometry
+    Help   a picture of the settings and one line about each of them
 Pictures of every iteration go to <document>_out/frames/ for a timelapse.
 """
-import glob, json, os, subprocess, sys
+import glob, json, os, re, subprocess, sys
 import FreeCAD as App
 import FreeCADGui as Gui
 import Mesh
@@ -20,6 +23,14 @@ try:
     HERE = os.path.dirname(os.path.abspath(__file__))
 except NameError:
     HERE = App.getUserMacroDir(True)
+
+HELP_INTRO = [
+    "Each Ray is one dowel. Turn it with Edit > Transform: it swings around the point where all dowels meet.",
+    "Fixed (in the Ray's properties): this dowel is held still. At least one must be.",
+    "The red arrow is the force on a loaded dowel. Turn it with Edit > Transform; it pivots at its tip, "
+    "where the force acts. Its Newtons property is the size of the force.",
+    "To add a dowel, copy and paste a Ray. The settings below are in the Settings spreadsheet:",
+]
 
 
 def stamp(path, lines):
@@ -43,32 +54,89 @@ def say(text):
     App.Console.PrintMessage(text + "\n")
 
 
+def running():
+    run = getattr(App, "_gdlab", None)
+    return run if run and run["proc"].poll() is None else None
+
+
 def request_stop():
     """Ask optimize.py to finish after the current iteration (it still writes final.stl)."""
-    run = getattr(App, "_gdlab", None)
-    if run and run["proc"].poll() is None:
+    run = running()
+    if run:
         open(os.path.join(run["out"], "STOP"), "w").close()
-        run["bar"].setFormat("Stopping after this iteration  ·  %p%")
-        App._gdlab_stop.setEnabled(False)
+        ui()["bar"].setFormat("Stopping after this iteration  ·  %p%")
+        ui()["stop"].setEnabled(False)
 
 
-def progress_bar():
-    """The progress bar and its Stop button in the status bar, made once per FreeCAD session."""
-    bar = getattr(App, "_gdlab_bar", None)
-    if bar is None:
+def reset():
+    """Back to the start geometry: remove the Result mesh and show the cups again."""
+    doc = App.ActiveDocument
+    if doc is None or running():
+        return
+    if doc.getObject("Result"):
+        doc.removeObject("Result")
+    for o in doc.Objects:
+        if o.Name.startswith("Cup"):
+            o.ViewObject.Visibility = True
+    doc.recompute()
+    ui()["bar"].setValue(0)
+    ui()["bar"].setFormat("Generative lab: start geometry")
+
+
+def show_help():
+    """A picture of what the settings mean, and one line per setting from the open document."""
+    dlg = QtWidgets.QDialog(Gui.getMainWindow())
+    dlg.setWindowTitle("Generative lab: what the settings mean")
+    lay = QtWidgets.QVBoxLayout(dlg)
+    pic = QtWidgets.QLabel()
+    pix = QtGui.QPixmap(os.path.join(HERE, "docs", "settings.png"))
+    if not pix.isNull():
+        pic.setPixmap(pix.scaledToWidth(min(pix.width(), 1000), QtCore.Qt.SmoothTransformation))
+    lay.addWidget(pic)
+    rows = "".join(f"<li>{line}</li>" for line in HELP_INTRO)
+    sheet = App.ActiveDocument.getObject("Settings") if App.ActiveDocument else None
+    settings = ""
+    for row in range(1, 40) if sheet else []:
+        alias, value, note = (sheet.getContents(f"{col}{row}").lstrip("'") for col in "ABC")
+        if not alias:
+            break
+        note = re.sub(r"`([^`]*)`", r"<b>\1</b>", note)       # `volume` in a note -> bold
+        settings += f"<tr><td><b>{alias}</b></td><td>{value}</td><td>{note}</td></tr>"
+    text = QtWidgets.QLabel(f"<ul>{rows}</ul><table cellspacing='0' cellpadding='4'>{settings}</table>")
+    text.setWordWrap(True)
+    text.setTextFormat(QtCore.Qt.RichText)
+    lay.addWidget(text)
+    close = QtWidgets.QPushButton("Close")
+    close.clicked.connect(dlg.accept)
+    lay.addWidget(close, 0, QtCore.Qt.AlignRight)
+    dlg.setAttribute(QtCore.Qt.WA_DeleteOnClose)
+    dlg.show()
+    App._gdlab_help = dlg                         # keep it alive while it is open
+    return dlg
+
+
+def ui():
+    """The progress bar and the Stop, Reset and Help buttons in the status bar, made once per FreeCAD session."""
+    widgets = getattr(App, "_gdlab_ui", None)
+    if widgets is None:
         bar = QtWidgets.QProgressBar()
         bar.setMinimumWidth(420)
         bar.setRange(0, 100)
-        stop = QtWidgets.QPushButton("Stop")
-        stop.setToolTip("Finish after this iteration and build final.stl from the current shape")
-        stop.clicked.connect(request_stop)
-        Gui.getMainWindow().statusBar().addPermanentWidget(bar)
-        Gui.getMainWindow().statusBar().addPermanentWidget(stop)
-        App._gdlab_bar, App._gdlab_stop = bar, stop
-    bar.show()
-    App._gdlab_stop.show()
-    App._gdlab_stop.setEnabled(True)
-    return bar
+        widgets = {"bar": bar}
+        for name, tip, action in (
+                ("Stop", "Finish after this iteration and build final.stl from the current shape", request_stop),
+                ("Reset", "Remove the Result and show the cups again", reset),
+                ("Help", "What the settings mean", show_help)):
+            button = QtWidgets.QPushButton(name)
+            button.setToolTip(tip)
+            button.clicked.connect(action)
+            widgets[name.lower()] = button
+        for w in (bar, widgets["stop"], widgets["reset"], widgets["help"]):
+            Gui.getMainWindow().statusBar().addPermanentWidget(w)
+        App._gdlab_ui = widgets
+    for w in widgets.values():
+        w.show()
+    return widgets
 
 
 def freecad_python():
@@ -89,22 +157,13 @@ def result_object(doc):
     return obj
 
 
-def progress(data):
-    """0..100: removing material until the target volume, then settling until the shape stops changing."""
-    hist = data["history"]
-    v0, vt, v = data["start_cm3"], data["target_cm3"], hist[-1]["volume_cm3"]
-    removing = min(max((v0 - v) / max(v0 - vt, 1e-9), 0), 1)
-    settled = 0
-    for r in reversed(hist):
-        if r["volume_cm3"] > vt + 0.05:
-            break
-        settled += 1
-    return round(85 * removing + 15 * min(settled / 10, 1)), removing < 1
+def mm(moves):
+    return ", ".join(f"{m:.3f}" for m in moves)
 
 
 def tick():
     run = App._gdlab
-    out, doc = run["out"], run["doc"]
+    out, doc, bar = run["out"], run["doc"], ui()["bar"]
     try:
         data = json.load(open(os.path.join(out, "progress.json")))
     except (OSError, ValueError):
@@ -114,38 +173,41 @@ def tick():
         run["shown"] = last["iteration"]
         run["obj"].Mesh = Mesh.Mesh(os.path.join(out, f"iter_{last['iteration']:03d}.stl"))
         doc.recompute()
-        pct, removing = progress(data)
-        stage = "removing material" if removing else "settling"
-        move = ", ".join(f"{m * 1000:.0f}" for m in last["tip_move_mm"])
-        run["bar"].setValue(pct)
-        run["bar"].setFormat(f"Iteration {last['iteration']}  ·  {stage}  ·  %p%")
+        bar.setValue(last["percent"])
+        bar.setFormat(f"Iteration {last['iteration']}  ·  {last['stage']}  ·  %p%")
         Gui.updateGui()
+        goal = (f"target {data['target_cm3']:g} cm3" if data["goal"] == "stiffest" else
+                f"lightest with tips under {data['max_move_mm']:g} mm")
         os.makedirs(os.path.join(out, "frames"), exist_ok=True)
         frame = os.path.join(out, "frames", f"iter_{last['iteration']:03d}.png")
         run["view"].saveImage(frame, 1280, 720, "Current")
-        stamp(frame, [f"Iteration {last['iteration']}  ({stage}, {pct} %)",
-                      f"{last['volume_cm3']:.1f} cm3, target {data['target_cm3']:g} cm3",
-                      f"dowel tips move {move} um"])
+        stamp(frame, [f"Iteration {last['iteration']}  ({last['stage']}, {last['percent']} %)",
+                      f"{last['volume_cm3']:.1f} cm3, {goal}",
+                      f"dowel tips move {mm(last['tip_move_mm'])} mm"])
     if run["proc"].poll() is None:
         return
     run["timer"].stop()
     run["log"].close()
-    App._gdlab_stop.setEnabled(False)
+    ui()["stop"].setEnabled(False)
+    ui()["reset"].setEnabled(True)
     final = os.path.join(out, "final.stl")
     if run["proc"].returncode == 0 and os.path.exists(final):
         run["obj"].Mesh = Mesh.Mesh(final)
         doc.recompute()
         vol = run["obj"].Mesh.Volume / 1000
-        run["bar"].setValue(100)
-        run["bar"].setFormat("Done  ·  final.stl  ·  %p%")
+        bar.setValue(100)
+        bar.setFormat("Done  ·  final.stl  ·  %p%")
         frame = os.path.join(out, "frames", "final.png")
         run["view"].saveImage(frame, 1280, 720, "Current")
-        stamp(frame, [f"Done after {run['shown'] + 1} iterations", f"{vol:.1f} cm3, about {vol * 1.24:.0f} g of PLA"])
+        lines = [f"Done after {run['shown'] + 1} iterations", f"{vol:.1f} cm3, about {vol * 1.24:.0f} g of PLA"]
+        if data and data.get("final"):
+            lines.append(f"dowel tips move {mm(data['final']['tip_move_mm'])} mm")
+        stamp(frame, lines)
         say("Generative lab: done, " + final)
     else:
         tail = open(os.path.join(out, "run.log")).read()[-2000:]
         App.Console.PrintError("Generative lab failed:\n" + tail + "\n")
-        run["bar"].setFormat("Failed, see the Report view")
+        bar.setFormat("Failed, see the Report view")
     App._gdlab = None
 
 
@@ -163,18 +225,19 @@ def start():
     proc = subprocess.Popen([freecad_python(), "-u", os.path.join(HERE, "optimize.py"), doc.FileName, "--out", out],
                             stdout=log, stderr=subprocess.STDOUT, creationflags=flags)
     view = Gui.getDocument(doc.Name).ActiveView       # this document's view, even if another one is in front
-    bar = progress_bar()
-    bar.setValue(0)
-    bar.setFormat("Generative lab: first CalculiX run  ·  %p%")
+    widgets = ui()
+    widgets["bar"].setValue(0)
+    widgets["bar"].setFormat("Generative lab: first CalculiX run  ·  %p%")
+    widgets["stop"].setEnabled(True)
+    widgets["reset"].setEnabled(False)
     timer = QtCore.QTimer()
     App._gdlab = {"doc": doc, "out": out, "proc": proc, "log": log, "timer": timer, "shown": None,
-                  "obj": result_object(doc), "bar": bar, "view": view}
+                  "obj": result_object(doc), "view": view}
     timer.timeout.connect(tick)
     timer.start(400)
 
 
-run = getattr(App, "_gdlab", None)
-if run and run["proc"].poll() is None:
+if running():
     request_stop()
 else:
     start()
