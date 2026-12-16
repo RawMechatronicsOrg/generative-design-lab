@@ -54,13 +54,18 @@ To change only the `fillet` after a run, rebuild the surface without running Cal
 4. Cubes that carry little strain energy are removed and useful ones come back, `step` % of the material per
    iteration (the BESO method), until the part reaches the target volume. Then it keeps adjusting until its
    stiffness changes by less than 0.5 % over 10 iterations, or until `max_iterations`.
-
-What it optimises: the stiffest shape for the volume you allow. The loads only say which directions must be
-stiff; doubling every force gives the same shape. It does not check strength.
 5. The final surface is built from signed distances: the smoothed body is joined to the exact cups with a
    rounded fillet (`fillet`, 3 mm), and the exact holes are cut last.
 
 ![Joins without and with the fillet](docs/fillet.png)
+
+What it optimises: the stiffest shape for the volume you allow. The loads only say which directions must be
+stiff; doubling every force gives the same shape. It does not check strength.
+
+The BESO loop is about 70 lines in `optimize.py` (`optimise`, `filter_field`), written for this lab so it can
+be read in one sitting. [fandaL/beso](https://github.com/fandaL/beso) is a full open-source BESO for CalculiX
+with more options, such as stress limits and casting filters. Fed the same model, it grew nearly the same part,
+about 5 % less stiff, in 34 minutes instead of 9.
 
 With the default settings a run takes about 60 iterations, around 9 minutes on a 16-thread CPU. Most of that
 time is CalculiX. A voxel of 1.0 mm gives finer members but takes several times longer.
