@@ -10,18 +10,30 @@ Tested with FreeCAD 26.3 on Windows.
 
 ## Use it
 
-1. Open `lab.FCStd`. Four 12 mm dowels meet at one point, and each ends in a cup.
+1. Open `lab.FCStd`. Four 12 mm dowels meet at one point, and each ends in a cup. They start as a tree branch:
+   `Ray1` is the trunk, held still and pointing down, and three branches spread upwards, each pulled down with
+   20 N.
 2. Point the dowels. Select a `Ray` in the tree, choose **Edit → Transform** and drag the rings. Every ray turns
    around the meeting point. To add a dowel, copy and paste a `Ray`.
-3. Set the loads. Each `Ray` has two properties in the **Lab** group:
-   - `Fixed`: this dowel is held still. At least one dowel must be fixed.
-   - `Force`: the force on this dowel in newtons, in world axes. It acts `lever` mm out along the dowel.
-4. Change the settings in the `Settings` spreadsheet if you want to: bore, wall, cup height, fillet, target
-   volume, voxel size, `step` (% of material removed per iteration) and `max_iterations`.
+3. Set the loads. A `Ray` has the property `Fixed` in the **Lab** group: this dowel is held still, and at least
+   one must be. Every other ray holds a red arrow, `Force2` and so on. Its tip is where the force acts, `lever` mm
+   out from the cup mouth, and it points the way the force pushes. Turn it with **Edit → Transform**; it pivots
+   at its tip. Its property `Newtons` is the size of the force. The arrow belongs to its ray, so it turns with
+   the ray: after turning a ray, check where its arrow points.
+4. Change the settings in the `Settings` spreadsheet if you want to. Column C says what each one does, and this
+   picture shows them (the **Help** button shows it too):
+
+   ![What the settings mean](docs/settings.png)
+
+   `goal` chooses what to optimise:
+   - `stiffest`: the stiffest part of `volume` cm3.
+   - `lightest`: the lightest part whose loaded dowel tips each move less than `max_move` mm under their force.
 5. Run the macro: **Macro → Macros…**, set the macro folder to this repository, then execute
    `GenerativeLab.FCMacro`. The mesh `Result` updates after every iteration, and the progress bar in the status
-   bar shows the iteration number. The **Stop** button next to it finishes early and still builds the part from
-   the current shape.
+   bar shows the iteration number. Next to it are three buttons, which stay after the run:
+   - **Stop** finishes early and still builds the part from the current shape.
+   - **Reset** removes the `Result` and shows the cups again, back to the start geometry.
+   - **Help** shows the picture above and one line about each setting.
 
 The part is saved as `lab_out/final.stl`, with exact cups and holes. A picture of every iteration, with its
 number written in the corner, goes to `lab_out/frames/`. To make a timelapse:
@@ -50,25 +62,36 @@ To change only the `fillet` after a run, rebuild the surface without running Cal
 1. The design space is the convex hull of all cups. The cups stay solid, and the holes and the paths of the
    dowels stay empty.
 2. The space is cut into cubes (voxels). Each cube becomes one brick element for CalculiX.
-3. CalculiX runs one load case per loaded dowel. Each dowel is a rigid body glued into its cup.
+3. CalculiX runs one load case per loaded dowel. Each dowel is a rigid body glued into its cup, and its force
+   acts at the tip of its arrow. CalculiX also reports how far that tip moves.
 4. Cubes that carry little strain energy are removed and useful ones come back, `step` % of the material per
-   iteration (the BESO method), until the part reaches the target volume. Then it keeps adjusting until its
-   stiffness changes by less than 0.5 % over 10 iterations, or until `max_iterations`.
+   iteration (the BESO method).
+   - `stiffest`: until the part reaches `volume`. Then it keeps adjusting until its stiffness changes by less
+     than 0.5 % over 10 iterations.
+   - `lightest`: until a dowel tip moves more than `max_move`. Then material goes back in, and the step is halved
+     every time the tip moves cross the limit. After four halvings it stops and keeps the lightest shape that met
+     the limit.
+
+   Either way it stops at `max_iterations`.
 5. The final surface is built from signed distances: the smoothed body is joined to the exact cups with a
    rounded fillet (`fillet`, 3 mm), and the exact holes are cut last.
 
 ![Joins without and with the fillet](docs/fillet.png)
 
-What it optimises: the stiffest shape for the volume you allow. The loads only say which directions must be
-stiff; doubling every force gives the same shape. It does not check strength.
+What it optimises: stiffness, never strength. With `stiffest` the loads only say which directions must be
+stiff; doubling every force gives the same shape. With `lightest` the size of the forces matters: doubling them
+doubles every tip move, so the part needs more material to stay under `max_move`. The tip moves are measured on
+the voxel shape; the smoothed `final.stl` differs a little.
 
 The BESO loop is about 70 lines in `optimize.py` (`optimise`, `filter_field`), written for this lab so it can
 be read in one sitting. [fandaL/beso](https://github.com/fandaL/beso) is a full open-source BESO for CalculiX
 with more options, such as stress limits and casting filters. Fed the same model, it grew nearly the same part,
 about 5 % less stiff, in 34 minutes instead of 9.
 
-With the default settings a run takes about 60 iterations, around 9 minutes on a 16-thread CPU. Most of that
-time is CalculiX. A voxel of 1.0 mm gives finer members but takes several times longer.
+With the default tree branch, goal `stiffest` (18 cm3) took 56 iterations, and goal `lightest` (`max_move`
+0.5 mm) took 67 and ended at 16.2 cm3, with the tips moving 0.39 to 0.48 mm. Each run took 14 to 16 minutes on a
+16-thread CPU that was busy with other work too. Most of that time is CalculiX. A voxel of 1.0 mm gives finer
+members but takes several times longer.
 
 ## Limits
 
