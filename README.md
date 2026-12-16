@@ -90,10 +90,11 @@ be read in one sitting. [fandaL/beso](https://github.com/fandaL/beso) is a full 
 with more options, such as stress limits and casting filters. Fed the same model, it grew nearly the same part,
 about 5 % less stiff, in 34 minutes instead of 9.
 
-With the default tree branch, goal `stiffest` (18 cm3) took 56 iterations, and goal `lightest` (`max_move`
-0.5 mm) took 67 and ended at 16.2 cm3, with the tips moving 0.39 to 0.48 mm. Each run took 14 to 16 minutes on a
-16-thread CPU that was busy with other work too. Most of that time is CalculiX. A voxel of 1.0 mm gives finer
-members but takes several times longer.
+With the default tree branch, goal `stiffest` at 18 cm3 took 61 iterations and 9 minutes, with the dowel tips
+moving 0.30 to 0.36 mm; at 15 cm3 it took 65 iterations, tips 0.49 to 0.66 mm. At 12 cm3 it stopped at 14.5 cm3,
+because less would have cut a dowel loose. Goal `lightest` (`max_move` 0.5 mm) took 78 iterations and ended at
+15.8 cm3, tips 0.41 to 0.49 mm. A run takes 9 to 25 minutes on a 16-thread CPU, depending on what else it is
+doing; most of that time is CalculiX. A voxel of 1.0 mm gives finer members but takes several times longer.
 
 ## Limits
 
