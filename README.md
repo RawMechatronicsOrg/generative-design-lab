@@ -108,3 +108,7 @@ doing; most of that time is CalculiX. A voxel of 1.0 mm gives finer members but 
 - Linear elastic only. PLA is treated as solid and the same in every direction (E = 3.5 GPa). Real prints are
   weaker across the layers, and the result says nothing about when the part breaks.
 - The numbers compare shapes with each other. Test a printed part before you trust it.
+
+## License
+
+MIT, see [LICENSE](LICENSE).
