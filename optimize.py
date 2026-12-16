@@ -1,19 +1,26 @@
-"""Grow the lightest stiff connector between the cups of lab.FCStd, with CalculiX doing every load calculation.
+"""Grow a stiff connector between the cups of lab.FCStd, with CalculiX doing every load calculation.
 
     <FreeCAD>/bin/python optimize.py lab.FCStd [--out DIR]
 
 Method: BESO (bi-directional evolutionary structural optimisation) on voxels.
   1. Design space = convex hull of all cups. The holes and the dowels' paths stay empty, the cups stay solid.
   2. Each iteration writes the voxels as 8-node bricks (C3D8) and runs CalculiX: one load step per loaded dowel.
-     A dowel is a rigid body tied to its cup; its force acts `lever` mm out along it.
-  3. CalculiX returns the strain energy of every brick. Bricks that do little work are removed, useful ones come
-     back, `step` % of the material per iteration, until the part has `volume` cm3 and stops changing.
+     A dowel is a rigid body tied to its cup; its force (the red arrow in the ray, or the ray's Force vector in
+     older files) acts at the arrow's tip, `lever` mm out from the cup mouth.
+  3. CalculiX returns the strain energy of every brick and how far each loaded dowel tip moves. Bricks that do
+     little work are removed, useful ones come back, `step` % of the material per iteration. Settings.goal says
+     when to stop removing:
+       stiffest  at `volume` cm3; then the shape keeps adjusting until its stiffness stops changing.
+       lightest  when a dowel tip moves more than `max_move` mm. Then material goes back in, and the step is
+                 halved each time the tip moves cross the limit; after four halvings the run ends. The result
+                 is the lightest shape seen that met the limit.
 Writes into DIR (default: <file>_out next to the FreeCAD file):
-  iter_XXX.stl    the shape after each iteration (for the live view)
-  progress.json   numbers of every iteration
+  iter_XXX.stl    the shape CalculiX solved in each iteration (for the live view)
+  progress.json   numbers of every iteration, and of the final shape
   final.stl       the result, with exact cups and holes
   voxels.npz      the final voxels
-Create a file named STOP in DIR to finish early with the current shape.
+Create a file named STOP in DIR to finish early with the current shape (with goal lightest: the lightest shape
+so far that met max_move).
 
     <FreeCAD>/bin/python optimize.py lab.FCStd --surface
 rebuilds only final.stl from voxels.npz, e.g. after changing `fillet` (no CalculiX run).
@@ -28,6 +35,7 @@ E_PLA, NU = 3500.0, 0.36     # MPa
 SOFT = 1e-4                  # stiffness of an empty brick relative to PLA
 RMIN = 2.5                   # sensitivity filter radius, voxels (sets the thinnest member)
 BAND = 3                     # empty bricks kept around the solid in each solve
+CROSSINGS = 4                # goal lightest: halve the step this often (5 % -> 0.3 %), then stop
 
 
 # ---------------------------------------------------------------- reading the FreeCAD file
@@ -36,11 +44,15 @@ def read_lab(path):
     doc.recompute()
     sheet = doc.getObject("Settings")
     s = {k: float(sheet.get(k)) for k in ("bore", "wall", "bottom", "height", "distance", "lever", "volume", "voxel")}
-    for k, default in (("fillet", 3.0), ("step", 5.0), ("max_iterations", 150)):
+    for k, default in (("fillet", 3.0), ("step", 5.0), ("max_iterations", 150), ("max_move", 0.5),
+                       ("goal", "stiffest")):
         try:
-            s[k] = float(sheet.get(k))
+            s[k] = sheet.get(k)
         except ValueError:                                     # files made before this setting existed
             s[k] = default
+        s[k] = str(s[k]).strip().lower() if k == "goal" else float(s[k])
+    if s["goal"] not in ("stiffest", "lightest"):
+        sys.exit(f"goal is '{s['goal']}': write stiffest or lightest.")
     rays = []
     for o in doc.Objects:
         if o.TypeId != "App::Part" or not hasattr(o, "Fixed"):
@@ -48,15 +60,26 @@ def read_lab(path):
         pl = o.Placement
         axis = pl.Rotation.multVec(App.Vector(0, 0, 1))
         base = pl.multVec(App.Vector(0, 0, s["distance"]))
-        rays.append({"name": o.Label, "fixed": bool(o.Fixed), "force": list(o.Force),
+        rays.append({"name": o.Label, "fixed": bool(o.Fixed), "force": ray_force(o),
                      "axis": list(axis), "base": list(base), "centre": list(pl.Base)})
     App.closeDocument(doc.Name)
     if not any(r["fixed"] for r in rays):
         sys.exit("No ray has Fixed = true: hold at least one dowel still.")
     for r in rays:
         if not r["fixed"] and not any(r["force"]):
-            sys.exit(f"{r['name']}: give it a Force or set Fixed, or it ends up hanging on nothing.")
+            sys.exit(f"{r['name']}: it has no force. Set Fixed, or copy a Force arrow from another ray into it "
+                     f"and give it Newtons, or it ends up hanging on nothing.")
     return s, rays
+
+
+def ray_force(ray):
+    """Force on a ray's dowel tip, N, world axes. It comes from the red arrow inside the ray (direction from the
+    arrow's placement, size from its Newtons); files made before the arrows carry a Force vector on the ray."""
+    for o in ray.Group:
+        if hasattr(o, "Newtons"):
+            world = ray.Placement.multiply(o.Placement)       # the arrow sits in the ray, the ray in the world
+            return list(world.Rotation.multVec(App.Vector(0, 0, 1)) * o.Newtons)
+    return list(getattr(ray, "Force", (0, 0, 0)))
 
 
 # ---------------------------------------------------------------- geometry of the cups
@@ -332,14 +355,20 @@ def optimise(lab_path, out):
     occ, cupgrid = lab > 0, lab == 2
     eidx = np.argwhere(occ)
     nd = cupgrid[tuple(eidx.T)]
+    des = ~nd                                                  # bricks the optimisation may remove
     vox = h ** 3 / 1000
-    target = int(round(s["volume"] / vox)) - int(nd.sum())
+    v0 = float(len(eidx) * vox)
+    lightest = s["goal"] == "lightest"
+    target = None if lightest else int(round(s["volume"] / vox)) - int(nd.sum())
     print(f"{len(rays)} dowels, {sum(r['fixed'] for r in rays)} fixed; voxel {h} mm; design space "
-          f"{(~nd).sum() * vox:.1f} cm3, cups {nd.sum() * vox:.1f} cm3, target {s['volume']} cm3", flush=True)
-    if target <= 0:
+          f"{des.sum() * vox:.1f} cm3, cups {nd.sum() * vox:.1f} cm3; goal " +
+          (f"lightest with tips moving less than {s['max_move']} mm" if lightest else
+           f"stiffest at {s['volume']} cm3"), flush=True)
+    if target is not None and target <= 0:
         sys.exit(f"volume {s['volume']} cm3 is less than the cups alone ({nd.sum() * vox:.1f} cm3).")
     x = np.ones(len(eidx), bool)
     hist, prev = [], None
+    rate, crossings, best = s["step"] / 100, 0, None
     for it in range(int(s["max_iterations"])):
         t0 = time.time()
         grid = np.zeros(occ.shape, bool)
@@ -351,15 +380,60 @@ def optimise(lab_path, out):
         m.write(job + ".inp", solid)
         e, move = m.solve(job, ccx)
         C = e.sum(1)
+        now, vol = int(x[des].sum()), float(x.sum() * vox)    # the shape CalculiX just solved
+        ok = max(move) <= s["max_move"]
+
+        # how many removable bricks to keep next, and how far along the run is
+        if lightest:
+            if it == 0 and not ok:
+                sys.exit(f"Even the full design space lets a dowel tip move {max(move):.3f} mm, more than "
+                         f"max_move {s['max_move']} mm: allow more, or use thicker cups or lighter forces.")
+            if ok and (best is None or vol < best["volume"]):
+                best = {"volume": vol, "iteration": it, "grid": grid.copy(), "move": move}
+            if not ok and hist[-1]["tip_move_mm_max"] <= s["max_move"]:
+                rate, crossings = rate / 2, crossings + 1      # crossed the limit: smaller steps from now on
+            nxt = int(now * (1 - rate)) if ok else int(now * (1 + rate)) + 1
+            nxt = min(max(nxt, 1), int(des.sum()))
+            stage = "removing material" if crossings == 0 else "settling at max_move"
+            pct = min(60, 80 * (1 - vol / v0)) if crossings == 0 else 60 + 40 * crossings / CROSSINGS
+            done = ok and crossings >= CROSSINGS
+        else:
+            nxt = max(target, int(now * (1 - rate))) if now > target else target
+            stage = "removing material" if now > target else "settling"
+            settled = 0
+            for r in reversed(hist):
+                if r["volume_cm3"] > s["volume"] + 0.05:
+                    break
+                settled += 1
+            pct = 85 * min(max((v0 - vol) / max(v0 - s["volume"], 1e-9), 0), 1) + 15 * min(settled / 10, 1)
+            c = [sum(r["compliance_Nmm"]) for r in hist[-9:]] + [float(C.sum())]
+            done = now <= target and len(c) == 10 and abs(sum(c[:5]) - sum(c[5:])) / sum(c[5:]) < 5e-3
+
+        quick_stl(grid, origin, h, os.path.join(out, f"iter_{it:03d}.stl"))
+        rec = {"iteration": it, "volume_cm3": round(vol, 2), "bricks": len(m.conn),
+               "tip_move_mm": [round(v, 4) for v in move], "tip_move_mm_max": round(max(move), 4),
+               "compliance_Nmm": [round(float(c), 5) for c in C], "stage": stage, "percent": round(pct),
+               "seconds": round(time.time() - t0, 1)}
+        hist.append(rec)
+        info = {"goal": s["goal"], "loaded": [rays[i]["name"] for i in m.loaded], "start_cm3": round(v0, 2),
+                "target_cm3": None if lightest else s["volume"], "max_move_mm": s["max_move"], "history": hist}
+        json.dump(info, open(os.path.join(out, "progress.json"), "w"), indent=1)
+        print(f"iter {it:3d}  {rec['volume_cm3']:6.2f} cm3  tip move {rec['tip_move_mm']} mm  "
+              f"{rec['bricks']} bricks  {rec['seconds']} s  {stage}", flush=True)
+        if os.path.exists(os.path.join(out, "STOP")):
+            print("stopped by STOP file", flush=True)
+            break
+        if done:
+            print("converged", flush=True)
+            break
+
+        # BESO update: keep the `nxt` removable bricks that do the most work
         a = np.zeros(occ.shape)
         a[tuple(m.eidx.T)] = (e / C[:, None]).sum(0) / np.where(solid, 1.0, SOFT ** (1 / 3))   # BESO, penalty 3
         alpha = filter_field(a, occ, RMIN)[tuple(eidx.T)]
         if prev is not None:
             alpha = 0.5 * (alpha + prev)
         prev = alpha
-        des = ~nd
-        now = int(x[des].sum())
-        nxt = max(target, int(now * (1 - s["step"] / 100))) if now > target else target
         keep = np.zeros(des.sum(), bool)
         keep[np.argsort(-alpha[des])[:nxt]] = True
         x = nd.copy()
@@ -370,27 +444,19 @@ def optimise(lab_path, out):
         held = np.unique([lbl[cupid == i].max() for i, r in enumerate(rays) if r["fixed"]])
         lost = [r["name"] for i, r in enumerate(rays) if not np.isin(lbl[cupid == i].max(), held)]
         if lost:
-            print("warning: " + ", ".join(lost) + " came loose; try more volume or a coarser voxel", flush=True)
+            print("warning: " + ", ".join(lost) + " came loose", flush=True)
         grid &= np.isin(lbl, held) | cupgrid
         x = grid[tuple(eidx.T)]
-        quick_stl(grid, origin, h, os.path.join(out, f"iter_{it:03d}.stl"))
-        rec = {"iteration": it, "volume_cm3": round(float(x.sum() * vox), 2), "bricks": len(m.conn),
-               "tip_move_mm": [round(v, 4) for v in move], "compliance_Nmm": [round(float(c), 5) for c in C],
-               "seconds": round(time.time() - t0, 1)}
-        hist.append(rec)
-        json.dump({"loaded": [rays[i]["name"] for i in m.loaded], "start_cm3": round(float(len(eidx) * vox), 2),
-                   "target_cm3": s["volume"], "history": hist},
-                  open(os.path.join(out, "progress.json"), "w"), indent=1)
-        print(f"iter {it:3d}  {rec['volume_cm3']:6.2f} cm3  tip move {rec['tip_move_mm']} mm  "
-              f"{rec['bricks']} bricks  {rec['seconds']} s", flush=True)
-        if os.path.exists(os.path.join(out, "STOP")):
-            print("stopped by STOP file", flush=True)
-            break
-        if nxt == target and len(hist) >= 10:
-            c = [sum(r["compliance_Nmm"]) for r in hist[-10:]]
-            if abs(sum(c[:5]) - sum(c[5:])) / sum(c[5:]) < 5e-3:      # within 0.5 %
-                print("converged", flush=True)
-                break
+
+    final = {"iteration": it, "volume_cm3": round(vol, 2), "tip_move_mm": [round(v, 4) for v in move]}
+    if lightest:                                               # the lightest shape that met max_move
+        grid = best["grid"]
+        final = {"iteration": best["iteration"], "volume_cm3": round(best["volume"], 2),
+                 "tip_move_mm": [round(v, 4) for v in best["move"]]}
+    info["final"] = final
+    json.dump(info, open(os.path.join(out, "progress.json"), "w"), indent=1)
+    print(f"final shape: iteration {final['iteration']}, {final['volume_cm3']} cm3 of voxels, "
+          f"tip move {final['tip_move_mm']} mm", flush=True)
     np.savez_compressed(os.path.join(out, "voxels.npz"), grid=grid, cupgrid=cupgrid, origin=origin, h=h)
     surface(lab_path, out, s, cups)
 
