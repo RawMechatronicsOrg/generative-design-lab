@@ -8,8 +8,9 @@ Method: BESO (bi-directional evolutionary structural optimisation) on voxels.
      A dowel is a rigid body tied to its cup; its force (the red arrow in the ray, or the ray's Force vector in
      older files) acts at the arrow's tip, `lever` mm out from the cup mouth.
   3. CalculiX returns the strain energy of every brick and how far each loaded dowel tip moves. Bricks that do
-     little work are removed, useful ones come back, `step` % of the material per iteration. Settings.goal says
-     when to stop removing:
+     little work are removed, useful ones come back, `step` % of the material per iteration. A brick's work is
+     averaged over a ball of radius `min_member` mm (the filter), so members thinner than about 2/3 of it do not
+     form. Settings.goal says when to stop removing:
        stiffest  at `volume` cm3; then the shape keeps adjusting until its stiffness stops changing.
        lightest  when a dowel tip moves more than `max_move` mm. Then material goes back in, and the step is
                  halved each time the tip moves cross the limit; after four halvings the run ends. The result
@@ -36,7 +37,7 @@ from scipy.spatial import ConvexHull
 
 E_PLA, NU = 3500.0, 0.36     # MPa
 SOFT = 1e-4                  # stiffness of an empty brick relative to PLA
-RMIN = 2.5                   # sensitivity filter radius, voxels (sets the thinnest member)
+RMIN = 2.5                   # filter radius in voxels for files without Settings.min_member
 BAND = 3                     # empty bricks kept around the solid in each solve
 CROSSINGS = 4                # goal lightest: halve the step this often (5 % -> 0.3 %), then stop
 
@@ -48,7 +49,7 @@ def read_lab(path):
     sheet = doc.getObject("Settings")
     s = {k: float(sheet.get(k)) for k in ("bore", "wall", "bottom", "height", "distance", "lever", "volume", "voxel")}
     for k, default in (("fillet", 3.0), ("step", 5.0), ("max_iterations", 150), ("max_move", 0.5),
-                       ("goal", "stiffest")):
+                       ("goal", "stiffest"), ("min_member", RMIN * s["voxel"])):
         try:
             s[k] = sheet.get(k)
         except ValueError:                                     # files made before this setting existed
@@ -300,13 +301,14 @@ def quick_stl(grid, origin, h, path, pad=2, up=2):
     surface_stl(fine, origin + (0.5 - pad) * h, spacing, path, smooth=True)
 
 
-def final_stl(grid, cupgrid, origin, h, cups, path, fillet, fine=0.3):
+def final_stl(grid, cupgrid, origin, h, cups, path, fillet, blur=1.0, fine=0.3):
     """Smoothed body from the voxels, joined to the exact cups with a fillet, minus the exact holes.
-    Works on signed distances (negative inside), so the joins can be rounded."""
-    pad = int(np.ceil(fillet / h)) + 3
+    Works on signed distances (negative inside), so the joins can be rounded. `blur` (voxels) smooths away the
+    voxel steps; more makes a smoother surface and softer edges."""
+    pad = int(np.ceil(fillet / h + 3 * blur)) + 1
     body = grid & ~cupgrid
     body |= cupgrid & ndimage.binary_dilation(body)            # let the body reach into the cup walls
-    f = ndimage.gaussian_filter(np.pad(body.astype(np.float32), pad), 1.0)
+    f = ndimage.gaussian_filter(np.pad(body.astype(np.float32), pad), blur)
     n_in = np.array(f.shape)
     n_out = np.round((n_in - 1) * h / fine).astype(int) + 1
     f = ndimage.zoom(f, n_out / n_in, order=3, output=np.float32)
@@ -378,7 +380,7 @@ def optimise(lab_path, out):
     lightest = s["goal"] == "lightest"
     target = None if lightest else int(round(s["volume"] / vox)) - int(nd.sum())
     print(f"{len(rays)} dowels, {sum(r['fixed'] for r in rays)} fixed; voxel {h} mm; design space "
-          f"{des.sum() * vox:.1f} cm3, cups {nd.sum() * vox:.1f} cm3; goal " +
+          f"{des.sum() * vox:.1f} cm3, cups {nd.sum() * vox:.1f} cm3; filter (min_member) {s['min_member']:g} mm; goal " +
           (f"lightest with tips moving less than {s['max_move']} mm" if lightest else
            f"stiffest at {s['volume']} cm3"), flush=True)
     if target is not None and target <= 0:
@@ -447,7 +449,7 @@ def optimise(lab_path, out):
         # BESO update: keep the `nxt` removable bricks that do the most work
         a = np.zeros(occ.shape)
         a[tuple(m.eidx.T)] = (e / C[:, None]).sum(0) / np.where(solid, 1.0, SOFT ** (1 / 3))   # BESO, penalty 3
-        alpha = filter_field(a, occ, RMIN)[tuple(eidx.T)]
+        alpha = filter_field(a, occ, s["min_member"] / h)[tuple(eidx.T)]
         if prev is not None:
             alpha = 0.5 * (alpha + prev)
         prev = alpha
@@ -489,8 +491,10 @@ def surface(lab_path, out, s=None, cups=None):
         s, rays = read_lab(lab_path)
         cups = [Cup(r, s) for r in rays]
     v = np.load(os.path.join(out, "voxels.npz"))
-    vol = final_stl(v["grid"], v["cupgrid"], v["origin"], float(v["h"]), cups, os.path.join(out, "final.stl"),
-                    s["fillet"]) / 1000
+    h = float(v["h"])
+    blur = max(1.0, s["min_member"] / 4 / h)                   # chunky members take a smoother surface
+    vol = final_stl(v["grid"], v["cupgrid"], v["origin"], h, cups, os.path.join(out, "final.stl"), s["fillet"],
+                    blur) / 1000
     print(f"final.stl: {vol:.1f} cm3, {vol * 1.24:.0f} g of solid PLA", flush=True)
 
 

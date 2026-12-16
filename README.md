@@ -11,8 +11,9 @@ Tested with FreeCAD 26.3 on Windows.
 ## Use it
 
 1. Open `lab.FCStd`. Four 12 mm dowels meet at one point, and each ends in a cup. They start as a tree branch:
-   `Ray1` is the trunk, held still and pointing down, and three branches spread upwards, each pulled down with
-   20 N.
+   `Ray1` is the trunk, held still and pointing down, and three branches spread upwards. Each branch takes 20 N
+   in its own direction: `Ray2` is pulled down and outwards, `Ray3` is pushed sideways, which twists it around
+   the trunk, and `Ray4` is lifted and pushed sideways.
 2. Point the dowels. Select a `Ray` in the tree, choose **Edit → Transform** and drag the rings. Every ray turns
    around the meeting point. To add a dowel, copy and paste a `Ray`.
 3. Set the loads. A `Ray` has the property `Fixed` in the **Lab** group: this dowel is held still, and at least
@@ -28,6 +29,10 @@ Tested with FreeCAD 26.3 on Windows.
    `goal` chooses what to optimise:
    - `stiffest`: the stiffest part of `volume` cm3.
    - `lightest`: the lightest part whose loaded dowel tips each move less than `max_move` mm under their force.
+
+   `min_member` sets how chunky the part is: no member comes out much thinner than about 2/3 of it. The default
+   11 mm gives a solid, chunky part, members about 12 mm thick and none under 6 mm; 3.75 mm (the earlier
+   default) gives a fine lattice of 4 to 6 mm members.
 5. Run the macro: **Macro → Macros…**, set the macro folder to this repository, then execute
    `GenerativeLab.FCMacro`. The mesh `Result` updates after every iteration, and the progress bar in the status
    bar shows the iteration number. Next to it are three buttons, which stay after the run:
@@ -75,8 +80,8 @@ To change only the `fillet` after a run, rebuild the surface without running Cal
    If a step would cut a loaded dowel loose, it is not taken. With `stiffest` that means `volume` is too little
    for these dowels: the run stops, keeps the shape of the iteration before and says so in the Report view. With
    `lightest` material goes back in and the step is halved. Either way it stops at `max_iterations`.
-5. The final surface is built from signed distances: the smoothed body is joined to the exact cups with a
-   rounded fillet (`fillet`, 3 mm), and the exact holes are cut last.
+5. The final surface is built from signed distances: the smoothed body (the bigger `min_member`, the smoother) is
+   joined to the exact cups with a rounded fillet (`fillet`, 3 mm), and the exact holes are cut last.
 
 ![Joins without and with the fillet](docs/fillet.png)
 
@@ -90,10 +95,12 @@ be read in one sitting. [fandaL/beso](https://github.com/fandaL/beso) is a full 
 with more options, such as stress limits and casting filters. Fed the same model, it grew nearly the same part,
 about 5 % less stiff, in 34 minutes instead of 9.
 
-With the default tree branch, goal `stiffest` at 18 cm3 took 61 iterations and 9 minutes, with the dowel tips
-moving 0.30 to 0.36 mm; at 15 cm3 it took 65 iterations, tips 0.49 to 0.66 mm. At 12 cm3 it stopped at 14.5 cm3,
-because less would have cut a dowel loose. Goal `lightest` (`max_move` 0.5 mm) took 78 iterations and ended at
-15.8 cm3, tips 0.41 to 0.49 mm. A run takes 9 to 25 minutes on a 16-thread CPU, depending on what else it is
+With the default tree branch (goal `stiffest`, 44 cm3, `min_member` 11 mm) the run took 29 iterations and about
+7 minutes; `final.stl` is 44.2 cm3, about 55 g of PLA, and the dowel tips move 0.08 to 0.10 mm. With the earlier
+defaults (every branch pulled straight down, members from 3.75 mm) 18 cm3 took 61 iterations and 9 minutes,
+tips 0.30 to 0.36 mm; 15 cm3 took 65 iterations, tips 0.49 to 0.66 mm; at 12 cm3 it stopped at 14.5 cm3,
+because less would have cut a dowel loose; goal `lightest` (`max_move` 0.5 mm) took 78 iterations and ended at
+15.8 cm3, tips 0.41 to 0.49 mm. A run takes 7 to 25 minutes on a 16-thread CPU, depending on what else it is
 doing; most of that time is CalculiX. A voxel of 1.0 mm gives finer members but takes several times longer.
 
 ## Limits

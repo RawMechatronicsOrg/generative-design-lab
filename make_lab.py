@@ -4,7 +4,8 @@ Open it in FreeCAD as a macro (Macro > Macros... > make_lab.py > Execute): it wr
 and shows it.
 
 The default layout is a tree branch: Ray1 is the trunk, held still and pointing straight down, and three loaded
-dowels spread upwards at different angles, each pulled down with 20 N.
+dowels spread upwards at different angles. Each takes 20 N in its own direction: Ray2 is pulled down and outwards,
+Ray3 is pushed sideways, which twists it around the trunk, and Ray4 is lifted and pushed sideways.
 
 Each ray is an App::Part named RayN with its origin at the meeting point, so rotating it with
 Edit > Transform swings the cup around that point. Its property `Fixed` (group "Lab") holds the dowel still.
@@ -28,19 +29,21 @@ SETTINGS = [  # alias, value, note shown in column C and in the Help dialog
     ("fillet", 3.0, "mm. Rounding where the grown body meets a cup."),
     ("goal", "stiffest", "stiffest = the stiffest part of size `volume`. "
                          "lightest = the lightest part whose dowel tips move less than `max_move`."),
-    ("volume", 18.0, "cm3. Size of the whole part, cups included. Used when goal is stiffest."),
+    ("volume", 44.0, "cm3. Size of the whole part, cups included. Used when goal is stiffest."),
     ("max_move", 0.5, "mm. How far a dowel tip may move under its force. Used when goal is lightest."),
     ("voxel", 1.5, "mm. Size of the cubes the part is built from. 1.0 = finer, several times slower."),
+    ("min_member", 11.0, "mm. Radius of the optimiser's filter: no member comes out much thinner than "
+                        "about 2/3 of it. Bigger = chunkier members, smaller = a finer lattice."),
     ("step", 5.0, "%. Material removed per iteration. Bigger = fewer iterations, rougher result."),
     ("max_iterations", 150, "Stop here even if the shape still changes."),
 ]
 
 # direction of the dowel (azimuth, elevation in degrees), fixed, force in N (world axes)
 RAYS = [
-    ((0, -90), True, None),             # the trunk, held still
-    ((15, 30), False, (0, 0, -20)),     # three branches, pulled down
-    ((140, 55), False, (0, 0, -20)),
-    ((250, 20), False, (0, 0, -20)),
+    ((0, -90), True, None),                   # the trunk, held still
+    ((15, 30), False, (9.7, 2.6, -17.3)),     # pulled down and outwards
+    ((140, 55), False, (-12.9, -15.3, 0)),    # pushed sideways: twists the branch around the trunk
+    ((250, 20), False, (11.8, 1.9, 16.0)),    # lifted and pushed sideways, square to the dowel
 ]
 
 WOOD, CUP, POST, RED = (0.80, 0.62, 0.40), (0.95, 0.55, 0.15), (0.45, 0.55, 0.65), (0.85, 0.08, 0.08)
@@ -134,4 +137,5 @@ def build(path):
 build(os.path.join(os.path.dirname(os.path.abspath(__file__)), "lab.FCStd"))
 if os.environ.get("GDLAB_QUIT") and App.GuiUp:
     import FreeCADGui as Gui
+    App.closeDocument("GenerativeLab")         # saved already: close it without the "save changes?" question
     Gui.getMainWindow().close()
