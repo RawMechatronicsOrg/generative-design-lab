@@ -14,6 +14,9 @@ Method: BESO (bi-directional evolutionary structural optimisation) on voxels.
        lightest  when a dowel tip moves more than `max_move` mm. Then material goes back in, and the step is
                  halved each time the tip moves cross the limit; after four halvings the run ends. The result
                  is the lightest shape seen that met the limit.
+     A step that would cut a loaded dowel loose is not taken. With goal stiffest that means `volume` is too little
+     to hold every dowel: the run stops and keeps the shape of the iteration before. With goal lightest material
+     goes back in and the step is halved.
 Writes into DIR (default: <file>_out next to the FreeCAD file):
   iter_XXX.stl    the shape CalculiX solved in each iteration (for the live view)
   progress.json   numbers of every iteration, and of the final shape
@@ -343,6 +346,20 @@ def filter_field(a, mask, rmin):
     return np.where(mask, num / np.maximum(den, 1e-12), 0.0)
 
 
+def beso_update(alpha, n, eidx, des, nd, occ, cupid, rays):
+    """The next shape: the cups plus the `n` removable bricks with the highest sensitivity `alpha`.
+    -> shape, mask of what hangs on a fixed cup, names of the dowels that would come loose."""
+    keep = np.zeros(des.sum(), bool)
+    keep[np.argsort(-alpha[des])[:n]] = True
+    new = np.zeros(occ.shape, bool)
+    new[tuple(eidx.T)] = nd
+    new[tuple(eidx[des].T)] = keep
+    lbl, _ = ndimage.label(new)            # bricks that share a face; an edge or corner alone is a hinge
+    held =np.unique([lbl[cupid == i].max() for i, r in enumerate(rays) if r["fixed"]])
+    lost = [r["name"] for i, r in enumerate(rays) if not np.isin(lbl[cupid == i].max(), held)]
+    return new, np.isin(lbl, held), lost
+
+
 def optimise(lab_path, out):
     s, rays = read_lab(lab_path)
     cups = [Cup(r, s) for r in rays]
@@ -368,7 +385,7 @@ def optimise(lab_path, out):
         sys.exit(f"volume {s['volume']} cm3 is less than the cups alone ({nd.sum() * vox:.1f} cm3).")
     x = np.ones(len(eidx), bool)
     hist, prev = [], None
-    rate, crossings, best = s["step"] / 100, 0, None
+    rate, crossings, best, before, note = s["step"] / 100, 0, None, None, None
     for it in range(int(s["max_iterations"])):
         t0 = time.time()
         grid = np.zeros(occ.shape, bool)
@@ -434,25 +451,31 @@ def optimise(lab_path, out):
         if prev is not None:
             alpha = 0.5 * (alpha + prev)
         prev = alpha
-        keep = np.zeros(des.sum(), bool)
-        keep[np.argsort(-alpha[des])[:nxt]] = True
-        x = nd.copy()
-        x[des] = keep
-        grid[:] = False
-        grid[tuple(eidx.T)] = x
-        lbl, _ = ndimage.label(grid, np.ones((3, 3, 3)))       # keep only what hangs on a fixed cup
-        held = np.unique([lbl[cupid == i].max() for i, r in enumerate(rays) if r["fixed"]])
-        lost = [r["name"] for i, r in enumerate(rays) if not np.isin(lbl[cupid == i].max(), held)]
-        if lost:
-            print("warning: " + ", ".join(lost) + " came loose", flush=True)
-        grid &= np.isin(lbl, held) | cupgrid
-        x = grid[tuple(eidx.T)]
+        new, held, lost = beso_update(alpha, nxt, eidx, des, nd, occ, cupid, rays)
+        if lost and not lightest:                              # `volume` is too little to hold every dowel
+            note = (f"{', '.join(lost)} would come loose below {vol:.1f} cm3, so the run stopped and kept the "
+                    f"shape before, {before['volume']:.1f} cm3. Allow more volume.")
+            print(note, flush=True)
+            break
+        if lost:                                               # too far: put material back, smaller steps
+            rate, crossings = rate / 2, crossings + 1
+            print(f"{', '.join(lost)} would come loose: putting material back, smaller steps", flush=True)
+            new, held, lost = beso_update(alpha, min(int(now * (1 + rate)) + 1, int(des.sum())), eidx, des, nd,
+                                          occ, cupid, rays)
+            if lost:                                           # still loose: solve the same shape again
+                continue
+        before = {"volume": vol, "iteration": it, "grid": grid.copy(), "move": move}
+        x = (new & (held | cupgrid))[tuple(eidx.T)]
 
-    final = {"iteration": it, "volume_cm3": round(vol, 2), "tip_move_mm": [round(v, 4) for v in move]}
-    if lightest:                                               # the lightest shape that met max_move
-        grid = best["grid"]
-        final = {"iteration": best["iteration"], "volume_cm3": round(best["volume"], 2),
-                 "tip_move_mm": [round(v, 4) for v in best["move"]]}
+    keep = best if lightest else before if note else None      # lightest: the lightest shape that met max_move
+    if keep is None:
+        final = {"iteration": it, "volume_cm3": round(vol, 2), "tip_move_mm": [round(v, 4) for v in move]}
+    else:
+        grid = keep["grid"]
+        final = {"iteration": keep["iteration"], "volume_cm3": round(keep["volume"], 2),
+                 "tip_move_mm": [round(v, 4) for v in keep["move"]]}
+    if note:
+        final["note"] = note
     info["final"] = final
     json.dump(info, open(os.path.join(out, "progress.json"), "w"), indent=1)
     print(f"final shape: iteration {final['iteration']}, {final['volume_cm3']} cm3 of voxels, "

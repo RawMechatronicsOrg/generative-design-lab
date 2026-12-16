@@ -202,6 +202,9 @@ def tick():
         lines = [f"Done after {run['shown'] + 1} iterations", f"{vol:.1f} cm3, about {vol * 1.24:.0f} g of PLA"]
         if data and data.get("final"):
             lines.append(f"dowel tips move {mm(data['final']['tip_move_mm'])} mm")
+            if data["final"].get("note"):                 # e.g. the volume was too little to hold every dowel
+                App.Console.PrintWarning("Generative lab: " + data["final"]["note"] + "\n")
+                bar.setFormat("Done, see the Report view  ·  final.stl  ·  %p%")
         stamp(frame, lines)
         say("Generative lab: done, " + final)
     else:

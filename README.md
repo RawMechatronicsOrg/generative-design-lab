@@ -72,7 +72,9 @@ To change only the `fillet` after a run, rebuild the surface without running Cal
      every time the tip moves cross the limit. After four halvings it stops and keeps the lightest shape that met
      the limit.
 
-   Either way it stops at `max_iterations`.
+   If a step would cut a loaded dowel loose, it is not taken. With `stiffest` that means `volume` is too little
+   for these dowels: the run stops, keeps the shape of the iteration before and says so in the Report view. With
+   `lightest` material goes back in and the step is halved. Either way it stops at `max_iterations`.
 5. The final surface is built from signed distances: the smoothed body is joined to the exact cups with a
    rounded fillet (`fillet`, 3 mm), and the exact holes are cut last.
 
