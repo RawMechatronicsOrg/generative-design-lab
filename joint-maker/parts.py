@@ -156,6 +156,24 @@ class Skin:
         return self.share
 
 
+GAP = 0.07                                                           # between two cubes, of their side
+CORNERS = np.array([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0], [0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]]) - 0.5
+SIDES = [((-1, 0, 0), (0, 4, 7, 3)), ((1, 0, 0), (1, 2, 6, 5)), ((0, -1, 0), (0, 1, 5, 4)), ((0, 1, 0), (3, 7, 6, 2)), ((0, 0, -1), (0, 3, 2, 1)), ((0, 0, 1), (4, 5, 6, 7))]
+
+
+def cubes(cells):
+    """The voxels the grown material is made of, as a frame of the solver has them, drawn one by one: points, normals and triangles, world.
+    Those with a neighbour on every side are not seen and left out."""
+    g, h, T = cells["grown"], cells["h"], cells["world"]
+    p = np.pad(g, 1)
+    inner = np.logical_and.reduce([np.roll(p, d, a) for a in range(3) for d in (1, -1)])[1:-1, 1:-1, 1:-1]
+    mid = cells["origin"] + (np.argwhere(g & ~inner) + 0.5) * h
+    v = np.stack([mid[:, None] + CORNERS[list(at)] * h * (1 - GAP) for _, at in SIDES], 1).reshape(-1, 3)
+    n = np.tile(np.repeat([way for way, _ in SIDES], 4, 0), (len(mid), 1))
+    f = (np.array([[0, 1, 2], [0, 2, 3]]) + 4 * np.arange(6 * len(mid))[:, None, None]).reshape(-1, 3)
+    return {"points": (v @ T[:3, :3].T + T[:3, 3]).astype(np.float32), "normals": (n @ T[:3, :3].T).astype(np.float32), "triangles": f}
+
+
 def arrow(length, thick):
     head = min(5 * thick, length * 0.6)
     return Manifold.cylinder(length - head, thick, thick, 20) + Manifold.cylinder(head, 2.6 * thick, 0, 28).translate((0, 0, length - head))

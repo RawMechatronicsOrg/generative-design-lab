@@ -23,7 +23,7 @@ import solids
 from glyphs import Glyph
 from handles import Sight, box, handles_of, under
 from labels import Letter, Numbers, Tag, Tip
-from parts import EDGE, Skin, Solid, actor, along, arrow, bent, cap, holds_of, matrix, polydata, sharp
+from parts import EDGE, Skin, Solid, actor, along, arrow, bent, cap, cubes, holds_of, matrix, polydata, sharp
 from scene import pose, within
 from twist import along_bend, bend_of, wind
 
@@ -96,6 +96,7 @@ class View(QVTKRenderWindowInteractor):
         for k in range(256):
             self.heat.SetTableValue(k, *(np.interp(k / 255, [at for at, _ in HEAT], [c[i] for _, c in HEAT]) for i in range(3)), 1)
         self.heat.Build()
+        self.shape, self.cubes = (None, None), False                 # the last one, and where the grips were then; shown as cubes
         self.part = self.bed = None                                  # the part for the plate; where that is: its axes, its origin, the size of the part on it
         self.alone, self.paint, self.prop = False, True, True        # the part without beams and forces; in the colours of the pull; with its supports
         self.stale = True                                            # the colours and the supports are of an older shape
@@ -195,8 +196,14 @@ class View(QVTKRenderWindowInteractor):
 
     def show_grown(self, frame, holds=None):
         """holds: where the grips were when this shape was made."""
-        self.skin.show(frame, holds)
+        self.shape = frame, holds
         self.along = self.along and self.pressed                     # the hand may be farther already
+        self.wear()
+
+    def wear(self):
+        """What has grown as its surface, or as the cubes it is worked out on. What goes on the plate is the surface."""
+        frame, holds = self.shape
+        self.skin.show(cubes(frame["cells"]) if frame and self.cubes and not self.alone else frame, holds)
         self.dress()
 
     # ------------------------------------------------------------------------------------------------ the part on the plate

@@ -427,7 +427,7 @@ class HelpCard(Card):
             ("On a force, once it is clicked", (("Arrow", "moves it along the beam"), ("Rings", "turn it"))),
             ("On the part in Get STL", (("Rings", "turn it on the plate"),)),
             ("While dragging", (("Alt", "a force does not snap to the axes"), ("Ctrl", "goes by steps, turns by 15°"))),
-            ("Under the view", (("Voxel", "size of the blocks it grows from"), ("Rounding", "radius at the grips, 0: as it grew"))),
+            ("Under the view", (("Voxel", "size of the cubes it grows from"), ("Cubes", "shows them"), ("Rounding", "radius at the grips, 0: as it grew"))),
             ("Keys", (("Tab, Enter", "next name, open it"), ("Arrows, + −", "turn the view, zoom"), ("Esc", "gives up a drag, closes the card"), ("Ctrl + Shift + S", "saves under a new name"))))
 
     def __init__(self, window):

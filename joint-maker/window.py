@@ -222,7 +222,7 @@ class Window(QMainWindow):
         self.setCentralWidget(whole)
         self.view.scene = self.scene
         self.stage.name()
-        for a, b in pairwise([self.stl, *self.stage.names, *(w for n in (self.material, self.voxel, self.rounding) for w in (n.bar, n.box))]):
+        for a, b in pairwise([self.stl, *self.stage.names, self.material.bar, self.material.box, self.voxel.bar, self.voxel.box, self.cubes, self.rounding.bar, self.rounding.box]):
             self.setTabOrder(a, b)
         self.view.hint.connect(self._hint)
         self.view.began.connect(self.remember)                       # what was changed before it is a step of its own
@@ -304,6 +304,7 @@ class Window(QMainWindow):
             return do
 
         def round_(v):
+            self.cubes.setChecked(False)                             # on them it would not be seen
             s = self.scene
             s.fair, s.fillet = v > 0, v / s.wall if v > 0 else s.fillet        # kept in walls, shown in mm
         self.material = Number("Material", 1, 300, "cm³", told(lambda v: setattr(self.scene, "material", v)), log=True, wide=150)
@@ -315,6 +316,8 @@ class Window(QMainWindow):
         for n in (self.material, self.voxel, self.rounding):
             n.bar.sliderReleased.connect(self.remember)
         self.rounding.setToolTip("The radius where the material meets the grips. At 0 you see the shape as it grew")
+        self.cubes = QToolButton(text="Cubes", checkable=True, focusPolicy=Qt.StrongFocus, toolTip="Show the cubes the shape is worked out on, instead of its smooth surface")
+        self.cubes.toggled.connect(self._cubes)
         bars, two, line = QWidget(), QHBoxLayout(), QHBoxLayout()
         bars.setMaximumWidth(720)
         both = QVBoxLayout(bars)
@@ -322,9 +325,11 @@ class Window(QMainWindow):
         both.setSpacing(2)
         both.addWidget(self.material)
         both.addLayout(two)
-        two.setSpacing(32)
-        two.addWidget(self.voxel)
-        two.addWidget(self.rounding)
+        two.setSpacing(10)
+        two.addWidget(self.voxel, 1)
+        two.addWidget(self.cubes)
+        two.addSpacing(22)
+        two.addWidget(self.rounding, 1)
         line.addStretch(1)
         line.addWidget(bars, 6)
         line.addStretch(1)
@@ -336,6 +341,10 @@ class Window(QMainWindow):
         col.addWidget(self.state)
         col.addWidget(self.hint)
         return foot
+
+    def _cubes(self, on):
+        self.view.cubes = on
+        self.view.wear()
 
     def _look(self, d, up):
         """One of the usual views: of the beams, or of the part as it stands on the plate."""
@@ -431,6 +440,7 @@ class Window(QMainWindow):
     def _enter_print(self):
         self.before = self.view.aim()
         self.view.alone, self.part = True, None
+        self.view.wear()
         self.view.show_scene(self.scene, self.active)
         self.solver.send(lay=True)
         self._report()
@@ -440,6 +450,7 @@ class Window(QMainWindow):
         self.solver.send(lay=False)
         self.part = self.printed = None
         self.view.alone = False
+        self.view.wear()
         self.view.show_part(None)
         self.view.show_scene(self.scene, self.active)
         R, focal, far, _ = self.before

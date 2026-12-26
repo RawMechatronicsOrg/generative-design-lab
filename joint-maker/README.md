@@ -51,7 +51,8 @@ A gesture means one thing everywhere, there are no tools to switch.
   zero it turns the other way. All forces and torques act at the same time.
 - **Material**, the bar under the view, is the main knob: slider, typed value, or Shift and the wheel anywhere in the view. Under it are
   **Voxel**, the size of the blocks the shape grows from (small ones give finer members and take longer), and **Rounding**, the radius where
-  the material meets the grips; at 0 the shape is shown as it grew.
+  the material meets the grips; at 0 the shape is shown as it grew. **Cubes** beside Voxel shows the cubes the shape is worked out on, live,
+  instead of its surface; what is printed is the surface.
 - The **numbers** in the corner are the plastic: of the whole part, and of it the grips and the material between them.
 - A **card** is a small panel at the right edge with the values of one thing. A change acts at once, closing keeps it, Undo takes it
   back. When a beam gets another size, the material and the voxels keep their proportion to the beams, and the loaded beam makes way if the

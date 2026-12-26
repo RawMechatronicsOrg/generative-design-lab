@@ -3,7 +3,8 @@
 In:  {"scene": Scene, "rev": n} the task changed · {"grow": True, "rev": n} start from the full room · {"lay": bool} whether
      anyone looks at the part on the plate · {"export": path} write the STL as it lies there · None: quit.
 Out: {"ready": True} · {"blocked": text} · {"error": traceback} · {"failed": text}, the shape stays; with "raw" it could not be
-     smoothed · {"exported": paths} · a frame: points, normals, triangles of the grown material and the numbers · {"numbers",
+     smoothed · {"exported": paths} · a frame: points, normals, triangles of the grown material, the voxels it is made
+     of ("cells", see parts.cubes) and the numbers · {"numbers",
      "sure"} checked on a fine grid · {"apart"} the material is too thin to join the grips · {"part": {...}} the part for the plate:
      points, triangles, the corners of its "hull", the "ways" to lay it that are offered, what the colours of the pull go up to ("warm", MPa) and the most supports
      any way takes ("most", cm3); None: that failed · {"print": {...}} how it lies the way the scene asks for, "up": the pull between the
@@ -158,7 +159,8 @@ def _loop(pipe, engine, Skin, Bench):
             cm3 = skin.kept_cm3 + live.grown_cm3
             F = raw = skin.field(live.x, cm3, follow=0.5)
             last = {"cm3": cm3, "kept": skin.kept_cm3, "grown": live.grown_cm3, "resting": live.resting, "starved": live.starved,
-                    "numbers": numbers, "smooth": False}
+                    "numbers": numbers, "smooth": False,
+                    "cells": {"grown": live.x & (live.m.lab == 1), "h": live.m.h, "origin": live.m.origin, "world": live.m.world}}
             pipe.send({**last, **_shape(skin, F), "rev": rev})
         except engine.Blocked as e:
             live, unchecked, drawn = None, False, 0
