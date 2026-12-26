@@ -5,7 +5,12 @@ and watch the part grow, one CalculiX calculation per step.
 
 ![From the full design space to the finished connector](docs/growth.png)
 
-Everything here runs on FreeCAD alone: it brings Python, numpy, scipy, VTK and the CalculiX solver (`ccx`).
+**New: [Joint Maker](joint-maker/)** grows a joint between two beams while you move them, with a program of its own in
+the folder `joint-maker`. [Try it in the browser](https://rawmechatronics.com/tools/joint-maker/), nothing to install.
+
+[![Joint Maker](joint-maker/docs/joint.png)](joint-maker/)
+
+The rest of this page is about the FreeCAD lab for dowels. It runs on FreeCAD alone: it brings Python, numpy, scipy, VTK and the CalculiX solver (`ccx`).
 Tested with FreeCAD 26.3 on Windows.
 
 ## Use it
@@ -57,6 +62,7 @@ To change only the `fillet` after a run, rebuild the surface without running Cal
 
 | File | What it does |
 |---|---|
+| `joint-maker/` | Joint Maker, with a description of its own |
 | `lab.FCStd` | the starting setup: dowels, cups, `Settings` |
 | `GenerativeLab.FCMacro` | saves the document, starts `optimize.py` and shows each iteration |
 | `optimize.py` | the optimisation. Runs without the GUI too: `<FreeCAD>/bin/python optimize.py lab.FCStd` |
