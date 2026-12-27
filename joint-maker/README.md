@@ -96,7 +96,7 @@ Once the growing settles, the raw shape is replaced by a smooth one, unless Roun
   lose a member is not taken: the patches get smaller, and if that does not help the raw shape stays and the window says so.
 - No bar or strut of voxels is cut by a surface, neither by the raw one, which is the blurred voxels, nor by the smooth one, nor in the STL.
   Voxels outside a surface are taken away one by one as long as the part hangs together as before (`members.py`). Where that cannot be
-  done, the surface has lost a member, and it comes back as it grew. The volume stays the same.
+  done, or where one lies more than its own size outside, the surface has lost a member or a web, and it comes back as it grew. The volume stays the same.
 - Where it meets the grips there is a fillet, an arc of the radius that Rounding says, 1.4 of the thinner wall to begin with. Slits and holes
   are cut exactly afterwards, and the volume is kept by moving the surface.
 - The check of the stiffness, the way to lay the part and the STL use the smooth shape.

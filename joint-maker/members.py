@@ -1,7 +1,8 @@
 """Which voxels a surface may leave outside, and which it may not: a corner can be rounded off, a strut cannot be cut.
 
 The voxels are taken as a lattice of points. Of the points outside the surface every one goes that can go without a change of how
-the rest hangs together: nothing falls apart, no hole opens and none closes. The points that cannot go are missing in the surface.
+the rest hangs together: nothing falls apart, no hole opens and none closes. The points that cannot go are missing in the surface, and
+so are those far outside: a thin web can be eaten away from its edge and still hang together.
 """
 import numpy as np
 from scipy import ndimage
@@ -47,19 +48,19 @@ def lattice(x):
     return y
 
 
-def missing(there, depth, level):
-    """The points that are there and outside (depth > level) and that cannot go, with the other outside ones up to three steps from
-    them: a strut comes back as wide as it was."""
+def missing(there, depth, level, limit):
+    """The points that are there and outside (depth > level) and that cannot go or are farther out than limit, with the other outside
+    ones up to three steps from them: a strut comes back as wide as it was."""
     out = there & (depth > level)
     at = np.argwhere(out)
     at = at[np.argsort(-depth[out], kind="stable")]                # the farthest first
     step = np.array([there.shape[1] * there.shape[2], there.shape[2], 1])
     left, flat = bytearray(there.astype(np.uint8).tobytes()), (np.array(AROUND) @ step).tolist()
-    todo, before = (at @ step).tolist(), None
+    todo, before, stay = (at @ step).tolist(), None, (depth > limit).ravel()
     while todo != before:
         before, todo = todo, []
         for p in before:
-            if simple(sum(1 << a for a, o in enumerate(flat) if left[p + o])):
+            if not stay[p] and simple(sum(1 << a for a, o in enumerate(flat) if left[p + o])):
                 left[p] = 0
             else:
                 todo.append(p)

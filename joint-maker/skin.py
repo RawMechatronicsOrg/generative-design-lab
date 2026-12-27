@@ -15,6 +15,7 @@ from members import lattice, missing
 # under the bare faces of a grip it runs
 BLEND, LIP, INSET = 0.85, 0.7, 0.17
 THIN = 0.15                        # a voxel's middle less deep in a surface than this, in voxels, is as good as outside
+FAR = 1.0                          # and one farther outside than this is lost, however the rest hangs together
 MENDS = 5                          # rounds of putting torn members back
 POINTS = 0.9e6                     # samples at most; a long joint gets a coarser surface grid instead of a slower window
 
@@ -79,7 +80,7 @@ class Skin:
         grips = np.zeros(there.shape, bool)
         grips[1::2, 1::2, 1::2] = self.lab == 2
         depth[ndimage.binary_dilation(grips, np.ones((3, 3, 3), bool))] = -np.inf
-        q = np.argwhere(missing(there, depth, -THIN * self.h))
+        q = np.argwhere(missing(there, depth, -THIN * self.h, FAR * self.h))
         q = np.round((self.origin + q * self.h / 2 - self.lo) / self.fine).astype(int)
         q = q[((q >= 0) & (q < self.shape)).all(1)]
         if not len(q):
