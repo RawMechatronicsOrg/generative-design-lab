@@ -10,7 +10,7 @@ import open3d as o3d
 import torch
 from scipy import ndimage, sparse
 from scipy.sparse.linalg import splu
-from skimage.measure import marching_cubes
+from skimage.measure import euler_number, marching_cubes
 from fem import DEV
 from skin import LIP, smin
 
@@ -35,20 +35,22 @@ MENDS = 3                                                            # rounds of
 def torn(G, raw, grips, step, wall):
     """Where members that are in raw are pinched off in G, or less than half as thick, 1 there and 0 two walls away; None if there are
     none. Lost is a member where the middle of it is, the samples that lie as deep in raw as any beside them, and where what is left around
-    that place falls apart, with the grips or but for them: a sharp edge that became round leaves one piece. grips: their distances, they
-    are always there."""
+    that place falls apart, with the grips or but for them, or where a hole of the part or a joint of two pieces went with it, as with a
+    short bar between two that hang together close by. A sharp edge that became round does neither. grips: their distances, they are always
+    there."""
     deep = -torch.nn.functional.max_pool3d(-raw[None, None], 3, 1, 1)[0, 0]
     solid, stays = (raw < 0) | (grips < 0), (grips < 0) | (raw < 0) & (G < 0.5 * raw)
     lost = (solid & ~stays & (raw <= deep + 0.35 * step)).cpu().numpy()
+    left, grown = ((grips < 0) | (G < 0)).cpu().numpy(), (stays & (grips >= 0)).cpu().numpy()
     solid, stays, around = solid.cpu().numpy(), stays.cpu().numpy(), np.ones((3, 3, 3), bool)
-    places, _ = ndimage.label(lost, around)
-    grown = stays & (grips >= 0).cpu().numpy()
     apart = lambda left: (np.bincount(ndimage.label(left, around)[0].ravel())[1:] > 1).sum() > 1        # one sample is no piece
+    joins = lambda left, back: euler_number(left | back, 3) < euler_number(left, 3)
+    places, _ = ndimage.label(lost, around)
     for i, at in enumerate(ndimage.find_objects(places)):
-        box = tuple(slice(max(s.start - 3, 0), s.stop + 3) for s in at)
-        place = places[box] == i + 1
+        box = tuple(slice(max(s.start - 4, 0), s.stop + 4) for s in at)
+        place, there = places[box] == i + 1, left[box]
         near = ndimage.binary_dilation(place, around, 3, mask=solid[box])
-        if not (apart(near & stays[box]) or apart(near & grown[box])):
+        if not (apart(near & stays[box]) or apart(near & grown[box]) or (place & ~there).any() and joins(there, near & ~there)):
             lost[box] &= ~place
     if not lost.any():
         return None
