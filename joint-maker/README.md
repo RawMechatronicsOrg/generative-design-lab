@@ -94,8 +94,9 @@ Once the growing settles, the raw shape is replaced by a smooth one, unless Roun
   four patches meet. The net is fitted so that the surface follows the raw shape, held back by the bending of the net.
 - The patches are as large as keeps the surface within 0.6 of the thinner wall from the raw shape (99 % of it, both ways). A shape that would
   lose a member is not taken: the patches get smaller, and if that does not help the raw shape stays and the window says so.
-- A thin member that the smooth surface pinches off, or makes less than half as thick, stays as it grew there, so that no bar or strut
-  of the raw shape is cut in the smooth one. That holds for the STL too, and the volume stays the same.
+- No bar or strut of voxels is cut by a surface, neither by the raw one, which is the blurred voxels, nor by the smooth one, nor in the STL.
+  Voxels outside a surface are taken away one by one as long as the part hangs together as before (`members.py`). Where that cannot be
+  done, the surface has lost a member, and it comes back as it grew. The volume stays the same.
 - Where it meets the grips there is a fillet, an arc of the radius that Rounding says, 1.4 of the thinner wall to begin with. Slits and holes
   are cut exactly afterwards, and the volume is kept by moving the surface.
 - The check of the stiffness, the way to lay the part and the STL use the smooth shape.
@@ -180,6 +181,7 @@ The window:
 | `worker.py` | the solver process |
 | `fem.py`, `engine.py` | elasticity on voxels; BESO |
 | `fields.py`, `skin.py` | distances to the grips; the surface |
+| `members.py` | which voxels a surface may leave outside: a corner, but no strut |
 | `fair.py` | the smooth surface and its fillets |
 | `printing.py` | how to lay the part on the printer |
 | `solids.py` | exact solids of grips and screws, writing STL |

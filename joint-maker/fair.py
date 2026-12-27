@@ -10,9 +10,9 @@ import open3d as o3d
 import torch
 from scipy import ndimage, sparse
 from scipy.sparse.linalg import splu
-from skimage.measure import euler_number, marching_cubes
+from skimage.measure import marching_cubes
 from fem import DEV
-from skin import LIP, smin
+from skin import LIP, MENDS, smin
 
 
 def join(d, grip, r, wall):
@@ -27,35 +27,6 @@ def round_union(a, b, r):
     """Union of two distances whose crease is an arc of radius r."""
     u = torch.stack([(r - a).clamp_min(0), (r - b).clamp_min(0)])
     return torch.maximum(torch.full_like(a, r), torch.minimum(a, b)) - u.norm(dim=0)
-
-
-MENDS = 3                                                            # rounds of putting torn members back
-
-
-def torn(G, raw, grips, step, wall):
-    """Where members that are in raw are pinched off in G, or less than half as thick, 1 there and 0 two walls away; None if there are
-    none. Lost is a member where the middle of it is, the samples that lie as deep in raw as any beside them, and where what is left around
-    that place falls apart, with the grips or but for them, or where a hole of the part or a joint of two pieces went with it, as with a
-    short bar between two that hang together close by. A sharp edge that became round does neither. grips: their distances, they are always
-    there."""
-    deep = -torch.nn.functional.max_pool3d(-raw[None, None], 3, 1, 1)[0, 0]
-    solid, stays = (raw < 0) | (grips < 0), (grips < 0) | (raw < 0) & (G < 0.5 * raw)
-    lost = (solid & ~stays & (raw <= deep + 0.35 * step)).cpu().numpy()
-    left, grown = ((grips < 0) | (G < 0)).cpu().numpy(), (stays & (grips >= 0)).cpu().numpy()
-    solid, stays, around = solid.cpu().numpy(), stays.cpu().numpy(), np.ones((3, 3, 3), bool)
-    apart = lambda left: (np.bincount(ndimage.label(left, around)[0].ravel())[1:] > 1).sum() > 1        # one sample is no piece
-    joins = lambda left, back: euler_number(left | back, 3) < euler_number(left, 3)
-    places, _ = ndimage.label(lost, around)
-    for i, at in enumerate(ndimage.find_objects(places)):
-        box = tuple(slice(max(s.start - 4, 0), s.stop + 4) for s in at)
-        place, there = places[box] == i + 1, left[box]
-        near = ndimage.binary_dilation(place, around, 3, mask=solid[box])
-        if not (apart(near & stays[box]) or apart(near & grown[box]) or (place & ~there).any() and joins(there, near & ~there)):
-            lost[box] &= ~place
-    if not lost.any():
-        return None
-    away = ndimage.distance_transform_edt(~lost) * step / wall
-    return torch.as_tensor(2 - away, dtype=torch.float32, device=raw.device).clamp(0, 1)
 
 
 CORNERS = np.array([(i, j, k) for i in (0, 1) for j in (0, 1) for k in (0, 1)])
@@ -292,9 +263,9 @@ class Fair:
         S, q = refine(q, parts)
         self.points, self.faces, self.net = S @ (M @ c), q, c
 
-    def field(self, fillet, cm3, raw):
+    def field(self, fillet, cm3, raw, x):
         """On the skin's grid: the spline body with fillets to the grips, moved in or out to keep the volume. raw: the shape as it grew,
-        there: where the spline has pinched a thin member off, that is what stays of it."""
+        there, and x its voxels: where the spline has pinched a thin member off, that is what stays of it."""
         k = self.skin
         body = _Target(self.points, _triangles(self.faces))
         ax = [k.lo[a] + np.arange(k.shape[a]) * k.fine for a in range(3)]
@@ -309,8 +280,8 @@ class Fair:
             return G
         G, keep = fit(None), None
         for _ in range(MENDS):                                     # what comes back takes volume from the rest, which may tear for it
-            more = torn(G, raw, k.nd, k.fine, k.wall)
-            if more is None:
+            more = k.torn(G, x)
+            if more is None or keep is not None and bool((more <= keep).all()):
                 break
             keep = more if keep is None else torch.maximum(keep, more)
             G = fit(keep)

@@ -104,7 +104,7 @@ def _loop(pipe, engine, Skin, Bench):
                 if scene.fair and not faired:
                     try:
                         fitted = fitted or _fair(pipe, engine, live, skin)
-                        G = fitted.field(scene.fillet * scene.wall, skin.kept_cm3 + live.grown_cm3, raw)
+                        G = fitted.field(scene.fillet * scene.wall, skin.kept_cm3 + live.grown_cm3, raw, live.x)
                         out = {**last, **_shape(skin, G), "cm3": skin.volume(skin.part(G)), "smooth": True, "rev": rev}
                         F, faired = G, fitted                      # only now everything is of the finished shape
                         pipe.send(out)
@@ -157,7 +157,7 @@ def _loop(pipe, engine, Skin, Bench):
                 continue
             drawn -= 1
             cm3 = skin.kept_cm3 + live.grown_cm3
-            F = raw = skin.field(live.x, cm3, follow=0.5)
+            F = raw = skin.field(live.x, cm3, follow=0.5, whole=live.resting and not drawn)
             last = {"cm3": cm3, "kept": skin.kept_cm3, "grown": live.grown_cm3, "resting": live.resting, "starved": live.starved,
                     "numbers": numbers, "smooth": False,
                     "cells": {"grown": live.x & (live.m.lab == 1), "h": live.m.h, "origin": live.m.origin, "world": live.m.world}}
@@ -221,11 +221,11 @@ def _export(pipe, live, Skin, path, up, faired):
     scene = live.m.scene
     skin = Skin(live.m, fine=scene.wall / 7, points=8e6)
     cm3 = skin.kept_cm3 + live.grown_cm3
-    F = skin.field(live.x, cm3)
+    F = skin.field(live.x, cm3, whole=True)
     if scene.fair and faired != "raw":
         coarse, faired.skin = faired.skin, skin
         try:
-            F = faired.field(scene.fillet * scene.wall, cm3, F)
+            F = faired.field(scene.fillet * scene.wall, cm3, F, live.x)
         finally:
             faired.skin = coarse
     v, _, f = skin.mesh(F)

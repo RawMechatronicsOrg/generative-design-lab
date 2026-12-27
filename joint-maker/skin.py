@@ -5,13 +5,17 @@ and comes out of them only where material grew.
 """
 import numpy as np
 import torch
+from scipy import ndimage
 from skimage.measure import marching_cubes
 from fem import DEV
 from fields import scene_fields
+from members import lattice, missing
 
 # in walls of the thinner grip: fillet where grown material meets a grip, rounded edge where it meets a cut, and how far
 # under the bare faces of a grip it runs
 BLEND, LIP, INSET = 0.85, 0.7, 0.17
+THIN = 0.15                        # a voxel's middle less deep in a surface than this, in voxels, is as good as outside
+MENDS = 5                          # rounds of putting torn members back
 POINTS = 0.9e6                     # samples at most; a long joint gets a coarser surface grid instead of a slower window
 
 
@@ -25,7 +29,7 @@ class Skin:
         lo, hi = m.room.lo, m.room.hi
         self.wall = m.scene.wall
         fine = fine or min(m.h, self.wall) / 3                        # a wall takes three samples, however large the voxels
-        self.world = m.world
+        self.world, self.origin, self.h, self.lab = m.world, m.origin, m.h, m.lab
         self.fine = f = max(fine, float((np.prod(hi - lo) / points) ** (1 / 3)))
         self.lo = lo - 1.63 * f                                       # no samples exactly on the faces of the room
         ax = [torch.as_tensor(np.arange(l, h + 2 * f, f), dtype=torch.float32, device=DEV) for l, h in zip(self.lo, hi)]
@@ -59,27 +63,69 @@ class Skin:
             t = torch.nn.functional.conv3d(t, self.k.reshape(sh), padding=p)
         return torch.nn.functional.grid_sample(t, self.u, mode="bilinear", padding_mode="border", align_corners=False)[0, 0]
 
-    def grown(self, iso):
+    def plain(self, f):
+        """The voxels themselves on the samples, straight between their middles."""
+        t = torch.nn.functional.pad(f[self.inner].float()[None, None], (self.pad,) * 6, mode="replicate")
+        return torch.nn.functional.grid_sample(t, self.u, mode="bilinear", padding_mode="border", align_corners=False)[0, 0]
+
+    def torn(self, F, x):
+        """Where members of the voxels x are missing in the surface F or hang on a thread, 1 there and 0 two walls away; None if none is."""
+        there = lattice(x)
+        at = np.argwhere(there)
+        p = torch.as_tensor(self.origin + at * self.h / 2, dtype=torch.float32, device=DEV)
+        depth = np.full(there.shape, -np.inf, np.float32)
+        # a grip is always there, and what a slit or a hole cuts away cannot come back
+        depth[there] = torch.where(self.sample(self.ko, p) < 0.5 * LIP * self.wall, -torch.inf, self.sample(self.part(F), p)).cpu().numpy()
+        grips = np.zeros(there.shape, bool)
+        grips[1::2, 1::2, 1::2] = self.lab == 2
+        depth[ndimage.binary_dilation(grips, np.ones((3, 3, 3), bool))] = -np.inf
+        q = np.argwhere(missing(there, depth, -THIN * self.h))
+        q = np.round((self.origin + q * self.h / 2 - self.lo) / self.fine).astype(int)
+        q = q[((q >= 0) & (q < self.shape)).all(1)]
+        if not len(q):
+            return None
+        away = np.ones(tuple(self.shape), bool)
+        away[tuple(q.T)] = False
+        away = ndimage.distance_transform_edt(away) * self.fine / self.wall
+        return torch.as_tensor(2 - away, dtype=torch.float32, device=DEV).clamp(0, 1)
+
+    def grown(self, iso, core=None, keep=None):
         """Distance-like field of the grown material. full closes the dip of the smoothed skin beside a grip, but only
-        where something grew, so it never thickens a bare grip."""
+        where something grew, so it never thickens a bare grip. core: what stays of the voxels where keep is 1."""
         mm = self.sigma * 2.5066
         full, grown, near = (iso - self.ema[0]) * mm, (iso - self.ema[1]) * mm, (0.15 - self.ema[1]) * mm
         a = torch.minimum(torch.maximum(full, near), smin(grown, self.nd + INSET * self.wall, BLEND * self.wall))
-        return torch.maximum(-smin(-torch.maximum(a, self.box), self.ko, LIP * self.wall), self.box)
+        a = torch.maximum(a, self.box)
+        if keep is not None:
+            a = torch.lerp(a, smin(a, core, 0.3 * self.wall), keep)
+        return torch.maximum(-smin(-a, self.ko, LIP * self.wall), self.box)
 
     def part(self, grown):
         return torch.minimum(grown, self.nd)
 
-    def field(self, x, cm3, follow=1.0):
-        """The grown material that gives the part this volume. follow: how far the drawn shape moves to the voxels at once."""
-        x = torch.as_tensor(x, device=DEV)
+    def field(self, x, cm3, follow=1.0, whole=False):
+        """The grown material that gives the part this volume. follow: how far the drawn shape moves to the voxels at once. whole: a
+        thin member that the smoothing tore stays as the voxels have it."""
+        voxels, x = x, torch.as_tensor(x, device=DEV)
         new = torch.stack([self.smooth(x | self.kept), self.smooth(x & ~self.kept)])
         self.ema = new if self.ema is None else self.ema + follow * (new - self.ema)
-        lo, hi = 0.1, 0.9
-        for _ in range(8):
-            iso = (lo + hi) / 2
-            lo, hi = (iso, hi) if self.volume(self.part(self.grown(iso))) > cm3 else (lo, iso)
-        return self.grown(iso)
+
+        def fit(*mend):
+            lo, hi = 0.1, 0.9
+            for _ in range(8):
+                iso = (lo + hi) / 2
+                lo, hi = (iso, hi) if self.volume(self.part(self.grown(iso, *mend))) > cm3 else (lo, iso)
+            return self.grown(iso, *mend)
+        F, keep = fit(), None
+        for _ in range(MENDS if whole else 0):
+            more = self.torn(F, voxels)
+            if more is None or keep is not None and bool((more <= keep).all()):        # nothing more to put back
+                break
+            if keep is None:
+                core = torch.maximum(torch.maximum(0.5 - self.plain(x | self.kept), 0.15 - self.plain(x & ~self.kept)) * self.h, self.box)
+            keep = more if keep is None else torch.maximum(keep, more)
+            F = fit(core, keep)
+        return F
 
     def sample(self, F, p, outside="border"):
         n = torch.tensor([s - 1 for s in self.shape], device=DEV)
