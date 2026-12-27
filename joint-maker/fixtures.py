@@ -356,7 +356,7 @@ def finish():
         skin = Skin(live.m)
         cm3 = skin.kept_cm3 + live.grown_cm3
         F = fair.Fair(live, skin, s.smooth * s.wall)
-        G = F.field(s.fillet * s.wall, cm3)
+        G = F.field(s.fillet * s.wall, cm3, skin.field(live.x, cm3))
         v, _, _ = skin.mesh(G)
         few = np.random.default_rng(1).choice(len(v), 300, replace=False)
         # a check as coarse as that of the CPU in the browser, on whose every voxel the directions are judged
@@ -370,7 +370,7 @@ def finish():
         # the file: the largest body of the exact union, and the caps of grips in halves
         fine = Skin(live.m, fine=s.wall / 7, points=6e6)
         F.skin = fine
-        w, _, f = fine.mesh(F.field(s.fillet * s.wall, cm3))
+        w, _, f = fine.mesh(F.field(s.fillet * s.wall, cm3, fine.field(live.x, cm3)))
         part, caps = solids.from_arrays(w, f), []
         for b in s.beams:
             g = solids.grip(b)
